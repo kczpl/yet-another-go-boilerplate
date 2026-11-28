@@ -28,7 +28,11 @@ func TestStaticAssets(t *testing.T) {
 	t.Parallel()
 	c := newClient(t)
 
-	for _, path := range []string{"/static/htmx.min.js", "/static/style.css", "/static/app.js"} {
+	paths := []string{
+		"/static/htmx.min.js", "/static/style.css", "/static/app.js", "/static/icon.svg",
+		"/static/fonts/inter-regular.woff2", "/static/fonts/inter-medium.woff2",
+	}
+	for _, path := range paths {
 		rec := c.get(path)
 		wantStatus(t, rec, http.StatusOK)
 		if rec.Body.Len() == 0 {

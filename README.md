@@ -94,6 +94,15 @@ the code easy to read for a person and easy to change for a coding agent.
   one generic handler. There is no generic repository and no base struct.
   Each SQL query is written out next to the code that uses it. A reader
   (or an agent) understands one file without a tour of abstractions.
+- **One look.** Black, white, and gray with one accent color, the Inter
+  font, and round corners. The dark theme is the default;
+  `<html data-theme="light">` shows the light theme. The Android
+  template
+  [yet-another-android-boilerplate](https://github.com/kczpl/yet-another-android-boilerplate)
+  has the same look and the same values. The style guide of this
+  template is [`.agents/rules/style.md`](.agents/rules/style.md). All values live in
+  [`style.css`](internal/platform/web/static/style.css), and
+  `just theme "#2563eb"` changes the accent (orange `#e9993a` by default).
 - **Simple English in comments.** All comments follow
   [ASD-STE100 Simplified Technical English](https://www.asd-ste100.org/):
   short sentences, the active voice, and one term for each concept.
@@ -731,6 +740,7 @@ just worker                           # run the background jobs on the host
 just migrate                          # apply migrations (startup does this too)
 just makemigration create_toys_table  # new migration file (timestamp-named)
 just adduser bob@example.com "Bob"    # create an account, prints the password
+just theme "#2563eb"                  # new accent color in style.css and the favicon
 just vulncheck                        # govulncheck
 ```
 
@@ -752,11 +762,12 @@ ideas; the rules hold the details.
 |---|---|
 | [`core.md`](.agents/rules/core.md) | package layout, dependency direction, services, model providers, errors, logging |
 | [`http.md`](.agents/rules/http.md) | middleware chain, handlers, htmx fragments and redirects, SSE, templates, auth |
+| [`style.md`](.agents/rules/style.md) | the look of the pages: colors, accent, theme, type, shapes, spacing, the CSS classes, htmx and the look |
 | [`database.md`](.agents/rules/database.md) | repositories, SQL, keyset pages, transactions, timeouts, migrations |
 | [`testing.md`](.agents/rules/testing.md) | a real database per test, what to test where, the checks |
 | [`security.md`](.agents/rules/security.md) | sessions, passwords, CSRF, headers, rate limits, the production checklist |
 
-Third-party code (pgx, PgQue, htmx, the vendored skills) is listed
+Third-party code (pgx, PgQue, htmx, the Inter font, the vendored skills) is listed
 in [`docs/third-party.md`](docs/third-party.md).
 
 ## Working with AI agents

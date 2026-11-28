@@ -95,8 +95,8 @@ purpose.
   `Strict-Transport-Security: max-age=31536000`. HSTS has no
   `includeSubDomains`, because the template does not know the other
   hosts of the domain. Never remove or weaken these headers.
-- The CSP works because every asset is self-hosted and embedded. Keep it
-  that way: no CDN tags, no inline `<script>`, no inline `style=`
+- The CSP works because every asset is self-hosted and embedded: htmx,
+  the CSS, the Inter fonts, and the favicon. Keep it that way: no CDN tags, no inline `<script>`, no inline `style=`
   attributes in templates. If you must extend the CSP, add the narrowest
   directive; never add `unsafe-inline` or `unsafe-eval`.
 - `http.MaxBytesHandler` caps request bodies at `maxRequestBytes`

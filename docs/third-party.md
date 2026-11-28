@@ -24,6 +24,17 @@ The file upgrades an install in place. Record the version and the
 checksum here, copy the `LICENSE` and `NOTICE` of the tag, and run
 `just test`.
 
+The application embeds the Inter font 4.001 in two weights.
+
+- Source: https://github.com/rsms/inter (the variable font `Inter.ttf`)
+- Files: `internal/platform/web/static/fonts/inter-regular.woff2` (400)
+  and `inter-medium.woff2` (500)
+- License: SIL Open Font License 1.1. A copy is in
+  `docs/third-party/inter/LICENSE`.
+- Changes: fontTools made a static font for each weight, kept only the
+  Latin letters (also the Polish letters), and wrote WOFF2. The font names
+  stay the same. The Android template has the same two fonts as TTF.
+
 The agent skills under `.agents/skills/` come from spf13/go-skills. Their
 source and update instructions are in `.agents/skills/README.md`. They are
 development guidance and do not enter the application binary.

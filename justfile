@@ -78,6 +78,26 @@ makemigration name:
   printf -- '-- Write SQL that moves the schema forward.\n-- Never edit an applied file. Add a new file instead.\n\n' > "$file"
   echo "created $file"
 
+# Change the accent color, for example: just theme "#2563eb". The command
+# writes the color to style.css and to the favicon. The CSS picks black or
+# white text on the accent. See .agents/rules/style.md.
+theme accent:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  if [[ ! "$1" =~ ^#[0-9a-fA-F]{6}$ ]]; then
+    echo "Use a color in the form #rrggbb." >&2
+    exit 1
+  fi
+  accent="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  # A temporary file keeps the edit the same with GNU sed and BSD sed.
+  edit() {
+    sed -E "$1" "$2" > "$2.tmp"
+    mv "$2.tmp" "$2"
+  }
+  edit "s/(--accent: )#[0-9a-f]{6}/\1$accent/" internal/platform/web/static/style.css
+  edit "s/(fill=\")#[0-9a-f]{6}/\1$accent/" internal/platform/web/static/icon.svg
+  echo "The accent is $accent."
+
 # Check for known vulnerabilities with a pinned scanner and the live advisory database.
 vulncheck:
   {{tool}} govulncheck ./...

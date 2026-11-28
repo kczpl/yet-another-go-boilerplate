@@ -38,6 +38,10 @@ the details.
   test to make a change pass. [security.md]
 - No inline `<script>`, no inline `style=`, no CDN tag. Never use
   `template.HTML` with user data; model output is user data. [security.md]
+- The look comes from `style.md`; the Android template has the same
+  values. A template uses the classes of `static/style.css` and never sets
+  a color, a font, or a size. Change the accent only with `just theme`.
+  [style.md]
 - Only `config.Load` reads the environment. [core.md]
 - A job handler returns when its ctx ends, and a second run of the job is
   safe. Send a message only with `queue.Send`, in the transaction of the
@@ -61,6 +65,7 @@ the details.
 | Add an API with the Chat Completions shape | core.md "Add a Provider" | one `chatcompletions.New` in `newLLM` (`internal/app/models.go`) |
 | Add a background or a scheduled job | core.md "Background Jobs" | `internal/auth/jobs.go`, `internal/app/worker.go`, `migrations/*_create_auth_queue.sql` |
 | Add or change a route, a handler, a template | http.md | `internal/note/http.go` |
+| Change the look: colors, accent, font, shapes, a component | style.md | `internal/platform/web/static/style.css`, `just theme "#2563eb"` |
 | Stream a response (SSE) | http.md "Streaming (SSE)" | `internal/chat/http.go`, `internal/platform/web/sse.go` |
 | Change the schema | database.md "Migrations" | `just makemigration <name>` |
 | Write a list query | database.md "Queries at Scale" | `note.Service.List`, `note.Repo.ListByUser` |
@@ -74,13 +79,14 @@ the details.
 
 ## Rules & Skills
 
-The `@` lines below import all five rules, so Claude Code loads them
+The `@` lines below import all six rules, so Claude Code loads them
 together with this file. An agent that does not expand `@` imports must
 read the relevant rule before it edits code. The `paths:` frontmatter of a
 rule lists the files that the rule covers.
 
 - @.agents/rules/core.md — package layout, dependencies, services, model providers, errors, logging
 - @.agents/rules/http.md — middleware chain, handlers, htmx fragments and redirects, SSE, templates, auth
+- @.agents/rules/style.md — the look of the pages: colors, accent, theme, type, shapes, spacing, the CSS classes, htmx and the look
 - @.agents/rules/database.md — repositories, SQL, keyset pages, transactions, timeouts, migrations
 - @.agents/rules/testing.md — a real database per test, the test helpers, what to test where, the checks
 - @.agents/rules/security.md — sessions, passwords, input, headers, rate limits, the production checklist
@@ -100,8 +106,9 @@ A task is done only when all these checks pass:
 5. `just test` — needs Docker. It starts `postgres-test` on port 5433.
    When that port is busy, set `POSTGRES_TEST_PORT`.
 
-`just ci` runs all of these plus govulncheck. When a template or an htmx
-flow changes, also check the page in a browser: httptest cannot see a CSP
+`just ci` runs all of these plus govulncheck. When a template, `style.css`, or an
+htmx flow changes, also check the page in a browser, in the light and the
+dark theme: httptest cannot see a CSP
 violation or a broken swap. When a check cannot run (for example, Docker
 is not available), report that. Never report a check that did not run as
 passed.
@@ -175,6 +182,7 @@ internal/
                   both on net/http
     systemone/    System One models: Provider, Router, Fake; typesafe/
     web/          templates, errors, middleware, rate limiter, SSE, assets
+                  (style.css, the Inter fonts, htmx)
   app/            the only wiring point: app.New (routes), NewWorker (jobs);
                   models.go: model providers
   auth/           sessions; knows users only as ids; jobs.go: hourly cleanup
@@ -196,6 +204,7 @@ just test -run TestNotes   # extra arguments go to go test
 just ci              # lint + types + complexity + test + vulncheck
 just fmt / lint / types / complexity / build / migrate
 just makemigration create_toys_table
+just theme "#2563eb"                 # new accent color
 just adduser bob@example.com "Bob"   # prints a generated password once
 ```
 

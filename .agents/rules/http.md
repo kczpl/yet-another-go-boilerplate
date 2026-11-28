@@ -199,6 +199,13 @@ Progressive enhancement — every flow must work without JavaScript:
   attribute to a field, and the CSP blocks the copy of that attribute
   after a swap. Keep these settings compatible with the CSP. `static/app.js` shows terminal request failures
   in the shared alert without discarding submitted form values.
+- The look follows `style.md`. A template uses the classes of
+  `static/style.css` (`.card`, `.field`, `button.tonal`, `.notice`, ...).
+  It never sets a color, a font, or a size. When a class is missing, add
+  it to `style.css` with the tokens (`var(--text)`, `var(--space-md)`,
+  `var(--radius-md)`). Use the accent only for the things in `style.md`
+  "The Accent". The page is dark by default; `data-theme` on `<html>`
+  selects another mode (`style.md` "Theme").
 - Static assets are embedded in `internal/platform/web/static/` and served
   at `/static/`. htmx is vendored there; never add a CDN script tag, an
   inline `<script>`, or an inline `style=` attribute — the CSP forbids

@@ -23,7 +23,7 @@
       <label for="message">Message</label>
       <textarea id="message" name="message" rows="5" required placeholder="Paste a support message">{{.Message}}</textarea>
     </div>
-    <button type="submit">Triage</button>
+    <button type="submit">Triage<span class="htmx-indicator" aria-hidden="true"></span></button>
   </form>
 
   {{with .Decision}}
