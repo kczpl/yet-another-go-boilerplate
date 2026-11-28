@@ -469,8 +469,10 @@ This template optimizes for readability and agentic editing, not DRY:
 - Loop variables are per-iteration — never write `x := x` captures.
 - `gofmt -l -w .` before finishing any task. `just lint` must pass — it
   runs `go vet`, `go fix -diff` (the Go modernizers; run `go fix ./...`
-  to apply them), staticcheck with all checks (version-pinned in
-  `tools.mod`), and the gofmt check.
+  to apply them), staticcheck with all checks, errcheck, exhaustive,
+  sloglint, deadcode, `go mod tidy -diff`, `go mod verify`, and the
+  gofmt check. `tools.mod` pins the version of each tool. See
+  Development Checks.
 
 ## Development Checks
 
@@ -480,6 +482,29 @@ This template optimizes for readability and agentic editing, not DRY:
   in application code and test support (`internal/testdb`). Test functions
   are excluded because sequential assertions do not model application flow.
   Keep tests readable; do not split them merely to lower a score.
+- `just lint` runs these analyzers next to `go vet` and staticcheck. Fix
+  the code. Do not weaken a check to make it pass:
+  - errcheck finds an error that the code does not use. Handle or
+    return the error. `errcheck-exclude.txt` lists the calls that may
+    drop their error (a write to stdout or a response, a deferred
+    `Close`). Add a call there only with a reason. errcheck also accepts
+    `_ = f()`. Use a blank only where a later call returns the error, as
+    in `rows, _ :=` (see database.md), or where the error has no use.
+  - exhaustive finds a switch on an enum type (`llm.StopReason`,
+    `systemone.QuestionType`) without a case for each value. A `default`
+    case does not count. When you add a value, add its case to each
+    switch.
+  - sloglint checks the slog calls: no global logger (`slog.Info`), keys
+    in snake_case, no mix of key-value pairs and `slog.Attr` in one call,
+    and no forbidden key. `forbidden_log_keys` in the justfile lists the
+    forbidden keys (see security.md). Add a key there when a new secret
+    or private value appears.
+  - deadcode finds a function that `main` and the tests do not reach.
+    Remove the function. Do not keep it for a possible future use.
+  - `go mod tidy -diff` fails when `go.mod` or `go.sum` needs a change:
+    run `go mod tidy`. Do not run it on `tools.mod`: it then adds the
+    application modules to `tools.mod`. `go mod verify` checks the module
+    cache against `go.sum`.
 - `just ci` runs lint, types, complexity, race tests, and govulncheck.
   The `tool` directives in `tools.mod` pin the tool versions, and
   `tools.sum` holds their checksums. The justfile runs each tool with

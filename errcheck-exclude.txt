@@ -1,0 +1,15 @@
+// errcheck (just lint) does not report the calls in this file.
+// Add a call only when its error has no use. Write the reason above it.
+
+// A write to stdout, a log, or a response has no recovery path.
+// After a write to a file, check the error yourself.
+fmt.Fprint
+fmt.Fprintf
+fmt.Fprintln
+
+// A deferred Close after a read or at shutdown cannot change the result.
+// errcheck cannot see if the code read or wrote an io.Closer. After a
+// write, check the error of Close yourself.
+(io.Closer).Close
+(*net/http.Server).Close
+(*github.com/jackc/pgx/v5.Conn).Close

@@ -744,9 +744,12 @@ just theme "#2563eb"                  # new accent color in style.css and the fa
 just vulncheck                        # govulncheck
 ```
 
-`just ci` runs lint (`go vet`, `go fix -diff`, staticcheck, gofmt), types,
-cognitive complexity (gocognit, at most 10), race tests against
-PostgreSQL, and govulncheck. The repository has no CI/CD pipeline, so
+`just ci` runs lint (`go vet`, `go fix -diff`, staticcheck, errcheck,
+exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
+gofmt), types, cognitive complexity (gocognit, at most 10), race tests
+against PostgreSQL in a random order (`-shuffle=on`), and govulncheck.
+`.agents/rules/core.md` "Development Checks" explains each analyzer.
+The repository has no CI/CD pipeline, so
 run `just ci` before each commit. `tools.mod` pins the tool versions
 with `tool` directives, and the justfile runs them with
 `go tool -modfile=tools.mod`. The tools do not add application

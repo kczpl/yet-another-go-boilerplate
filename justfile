@@ -1,10 +1,15 @@
 set dotenv-load
 set positional-arguments
 
-# tools.mod pins the versions of staticcheck, gocognit, and govulncheck.
-# go.mod stays free of the tools. Update a tool with
+# tools.mod pins the versions of the check tools: staticcheck, errcheck,
+# exhaustive, sloglint, deadcode, gocognit, and govulncheck. go.mod stays
+# free of the tools. Update a tool with
 # go get -tool -modfile=tools.mod <package>@<version>.
 tool := "go tool -modfile=tools.mod"
+
+# Never log a value under one of these keys. A key, a password, a token,
+# a prompt, a state, or an answer can hold a secret or private text.
+forbidden_log_keys := "password,password_hash,token,session_id,cookie,authorization,key,api_key,secret,prompt,state,answer,payload,email"
 
 default:
   @just --list
@@ -31,13 +36,30 @@ build:
 fmt:
   gofmt -l -w .
 
-# Run the analyzers and check the format. go fix -diff fails when a Go
-# modernizer can update the code: run go fix ./... to apply the changes.
-# staticcheck runs all checks, the style checks (ST) included.
+# Run the analyzers, check the module files, and check the format.
+# - go fix -diff fails when a Go modernizer can update the code: run
+#   go fix ./... to apply the changes.
+# - staticcheck runs all checks, the style checks (ST) included.
+# - errcheck finds an error that the code does not use. Handle the error.
+#   errcheck-exclude.txt lists the calls that may drop their error.
+# - exhaustive finds a switch on an enum type without a case for each
+#   value. A default case does not count.
+# - sloglint checks the slog calls: no global logger, snake_case keys, no
+#   mix of key-value pairs and slog.Attr, and no forbidden key.
+# - deadcode finds a function that main and the tests do not reach.
+#   Remove the function.
+# - go mod tidy -diff fails when go.mod or go.sum needs a change: run
+#   go mod tidy. go mod verify checks the module cache against go.sum.
 lint:
   go vet ./...
   go fix -diff ./...
   {{tool}} staticcheck -checks all ./...
+  {{tool}} errcheck -exclude=errcheck-exclude.txt ./...
+  {{tool}} exhaustive ./...
+  {{tool}} sloglint -no-global=all -key-naming-case=snake -forbidden-keys={{forbidden_log_keys}} ./...
+  @dead="$({{tool}} deadcode -test ./...)" || exit 1; if [ -n "$dead" ]; then echo "deadcode found unreachable functions:"; echo "$dead"; exit 1; fi
+  go mod tidy -diff
+  go mod verify
   @unformatted="$(gofmt -l .)"; if [ -n "$unformatted" ]; then echo "gofmt needed:"; echo "$unformatted"; exit 1; fi
 
 # Compile all packages and tests without a database.
@@ -49,9 +71,11 @@ complexity:
   {{tool}} gocognit -test=false -over 10 cmd internal migrations
 
 # Run the tests against PostgreSQL. Always run them without the result cache.
+# The tests run in a random order, so a test cannot depend on another test.
+# A failed run prints its seed: just test -shuffle=<seed> runs that order again.
 test *flags:
   docker compose up -d --wait postgres-test
-  go test -race -count=1 ./... "$@"
+  go test -race -count=1 -shuffle=on ./... "$@"
 
 # Run all the checks. The repository has no CI/CD pipeline, so run this
 # recipe before each commit.

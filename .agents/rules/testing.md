@@ -29,9 +29,13 @@ pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
 
 ## The Race Detector
 
-- `just test` runs `go test -race ./...`. The race detector is always on;
-  code that fails under `-race` is broken, not "flaky".
+- `just test` runs `go test -race -shuffle=on ./...`. The race detector is
+  always on; code that fails under `-race` is broken, not "flaky".
 - Never "fix" a race with `time.Sleep` — synchronize explicitly.
+- `-shuffle=on` runs the tests and the benchmarks of each package in a
+  random order. A test must not depend on the state that another test
+  leaves. A failed run prints its seed (`-test.shuffle <seed>`).
+  `just test -shuffle=<seed>` runs the same order again.
 
 ## What to Test Where
 

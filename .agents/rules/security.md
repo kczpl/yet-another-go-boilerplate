@@ -173,6 +173,11 @@ purpose.
 - Never log passwords, password hashes, raw tokens, session cookies, or
   SQL arguments. Hashes remain sensitive. Debug traces omit SQL arguments
   and driver error payloads. Operational errors are logged at the boundary.
+- `just lint` runs sloglint with `forbidden_log_keys` from the justfile.
+  A slog call with a key such as `password`, `token`, `prompt`, or
+  `answer` fails the check. The check sees only constant keys, so never
+  build a log key at runtime. Never rename a key to pass the check: the
+  value stays secret under each name.
 - Keep secrets out of the repository. `.env` is gitignored;
   configuration comes only from the environment (`config.Load`).
 - A model API key (`ANTHROPIC_API_KEY`, `BEDROCK_API_KEY`,

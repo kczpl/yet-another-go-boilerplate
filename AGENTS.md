@@ -99,12 +99,15 @@ a skill file when the table above points to it.
 A task is done only when all these checks pass:
 
 1. `gofmt -l -w .`
-2. `just lint` — `go vet`, `go fix -diff`, staticcheck, and the gofmt
-   check. Run `go fix ./...` to apply the modernizers.
+2. `just lint` — `go vet`, `go fix -diff`, staticcheck, errcheck,
+   exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
+   and the gofmt check. Run `go fix ./...` to apply the modernizers.
+   core.md "Development Checks" tells how to fix each finding.
 3. `just types` — compiles the code and the tests without a database.
 4. `just complexity` — cognitive complexity must be 10 or less.
 5. `just test` — needs Docker. It starts `postgres-test` on port 5433.
-   When that port is busy, set `POSTGRES_TEST_PORT`.
+   When that port is busy, set `POSTGRES_TEST_PORT`. The tests run in a
+   random order; `just test -shuffle=<seed>` repeats a failed order.
 
 `just ci` runs all of these plus govulncheck. When a template, `style.css`, or an
 htmx flow changes, also check the page in a browser, in the light and the
@@ -199,14 +202,20 @@ internal/
 just compose         # full stack in Docker (api + worker + postgres)
 just app             # API on the host (needs: docker compose up postgres -d)
 just worker          # the background jobs on the host
-just test            # starts postgres-test, runs go test -race ./...
+just test            # starts postgres-test, runs go test -race -shuffle=on ./...
 just test -run TestNotes   # extra arguments go to go test
 just ci              # lint + types + complexity + test + vulncheck
 just fmt / lint / types / complexity / build / migrate
 just makemigration create_toys_table
 just theme "#2563eb"                 # new accent color
 just adduser bob@example.com "Bob"   # prints a generated password once
+go doc github.com/jackc/pgx/v5.CollectRows      # the API of a symbol
+go doc -src github.com/jackc/pgx/v5.CollectRows # its source
 ```
+
+Read the API of a package with `go doc` before you call it. Do not guess
+a signature from memory: the module cache holds the exact version that
+`go.mod` pins.
 
 The app runs at `http://localhost:8080`. Create an account with
 `just adduser`, then log in. Without model keys in `.env`, the chat and
