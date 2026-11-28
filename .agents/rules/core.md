@@ -460,7 +460,7 @@ This template optimizes for readability and agentic editing, not DRY:
 
 ## Use Current Go
 
-- `go.mod` pins the version (currently 1.27.3) and is authoritative. When
+- `go.mod` pins the version (currently 1.27.4) and is authoritative. When
   bumping, keep the Dockerfile (`golang:1.xx.y`) and the Go badge in
   README.md in sync.
 - Use: `any`, `for i := range n`, `min`/`max`, `cmp.Or` for defaults,
