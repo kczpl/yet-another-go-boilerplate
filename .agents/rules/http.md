@@ -16,7 +16,7 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 
 ## Composition & Routes
 
-- `app.New(logger, cfg, pool, models)` builds the complete handler: repositories →
+- `app.New(logger, cfg, db, models)` builds the complete handler: repositories →
   services → feature routes → middleware. Tests construct the exact same
   handler as production. `cmd/api` adds only `http.Server` around it.
 - Each feature exposes `Routes(mux, logger, deps...)` in its `http.go` and
@@ -46,7 +46,7 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 - `/livez`, `/readyz`, and `/static/` sit outside sessions and CSRF. None
   of them queries sessions. `/livez` does not use the database: an
   orchestrator restarts the process when liveness fails, and a restart does
-  not repair a database outage. `/readyz` pings PostgreSQL, so a load
+  not repair a database outage. `/readyz` pings the database, so a load
   balancer stops traffic during an outage. `LogRequests` does not log the
   two probes. Static assets do not use the database. `web.Static()`
   sets `Cache-Control: public, no-cache` because asset URLs have no version.
@@ -236,21 +236,24 @@ Progressive enhancement — every flow must work without JavaScript:
 - `main` stays trivial; `run(ctx, args, getenv, stdout)` owns startup and
   takes its environment as arguments so tests can call it. `run` picks the
   log format: text in development, JSON otherwise. `serve` owns the HTTP
-  servers.
+  servers and the background worker: it starts the worker next to the
+  server, and on a signal it stops both before `run` closes the
+  database.
 - `parseCommand` is the single list of subcommands. It checks command
   names and argument counts before any configuration or database work.
   Subcommands: `migrate` applies migrations and exits; `adduser <email>
   <name>` creates an account with a generated password and prints it once
-  to stdout; `worker` runs the background jobs of `app.NewWorker` until a
-  signal stops it (see core.md "Background Jobs"). Every command applies
+  to stdout; `backup <file>` writes a consistent copy of the database to
+  a new file (see database.md "Backups"). Without a subcommand, `run`
+  serves. Every command applies
   the migrations first. An unknown subcommand is an error — never fall
   through to serving. Add a subcommand as one more case in
   `parseCommand`.
 - `http.Server` always sets `ReadHeaderTimeout`, `ReadTimeout`,
   `WriteTimeout`, `IdleTimeout`. Graceful shutdown drains with its own
   fresh 10s context.
-- Migrations run on startup (idempotent) under an advisory lock, so
-  parallel replicas can boot safely.
+- Migrations run on startup (idempotent). Each file takes the write lock
+  of SQLite, so a second process that starts at the same time is safe.
 - `DEBUG_ADDR` starts a second listener with pprof and expvar
   (`cmd/api/debug.go`). `Config.Validate` accepts only a loopback address.
   The listener opens before the main server starts, so a bad address stops

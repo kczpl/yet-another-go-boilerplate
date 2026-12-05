@@ -1,11 +1,15 @@
 # AGENTS.md
 
 A minimal, feature-based Go web service template: stdlib `net/http`,
-PostgreSQL through pgx, server-rendered HTML with vendored htmx, embedded
-SQL migrations, background jobs on PgQue (a queue in PostgreSQL that a
-migration installs), `log/slog`, and tests against a real database. There are
-no frameworks, no ORM, and no DI container: `internal/app` wires
-everything explicitly.
+SQLite through `database/sql` and the pure Go driver `modernc.org/sqlite`,
+server-rendered HTML with vendored htmx, embedded SQL migrations,
+background jobs on a small queue table in the same SQLite file,
+`log/slog`, and tests against a real database. One process runs the HTTP
+server and the worker on one host. There are no frameworks, no ORM, and
+no DI container: `internal/app` wires everything explicitly.
+
+This branch (`sqlite`) is the SQLite variant for small projects on one
+server. The `main` branch has the same template on PostgreSQL.
 
 This file is for coding agents. `README.md` explains the same project to
 people. The rules in `.agents/rules/` are the single source of truth; when
@@ -16,15 +20,16 @@ this file and a rule differ, the rule is correct.
 Never break these rules. The rule file in brackets gives the reason and
 the details.
 
-- Do not add a dependency. The only direct dependency is pgx. A model
+- Do not add a dependency. The only direct dependency is the SQLite
+  driver `modernc.org/sqlite`. A model
   provider calls its API with `net/http`; never add the SDK of a
-  provider. The job queue calls the SQL API of PgQue with pgx; do not add
-  a PgQue client module. [core.md]
+  provider. The job queue is a table in the SQLite file; do not add a
+  queue module. [core.md]
 - Features never import each other. `internal/platform` never imports a
   feature. Only `internal/app` wires features: `app.go` the routes,
   `worker.go` the jobs. [core.md]
 - Handlers parse, call the service, and render. Business rules live in
-  `service.go`. SQL lives only in `postgres*.go`. A service never opens a
+  `service.go`. SQL lives only in `sqlite*.go`. A service never opens a
   transaction. [core.md, database.md]
 - Never edit or rename an applied migration. Create a new file with
   `just makemigration <name>`. [database.md]
@@ -45,9 +50,11 @@ the details.
 - Only `config.Load` reads the environment. [core.md]
 - A job handler returns when its ctx ends, and a second run of the job is
   safe. Send a message only with `queue.Send`, in the transaction of the
-  write. Never put a secret or private text in a payload. Never edit the
-  vendored PgQue migration; upgrade it with a new migration.
+  write. Never put a secret or private text in a payload.
   [core.md, database.md]
+- Never pass a `time.Time` to a query: pass `database.FormatTime(t)` and
+  read with `database.ScanTime(&t)`. Never copy the live database file:
+  use `api backup`. [database.md]
 - Never log a key, a password, a token, a prompt, a state, or an answer.
   [security.md]
 - Tests never call a live model and never mock the database. [testing.md]
@@ -63,7 +70,7 @@ the details.
 | Add a feature that calls a model | core.md "Model Providers" | copy `internal/chat/` (LLM) or `internal/triage/` (System One) |
 | Add a model provider | core.md "Add a Provider" | `internal/platform/llm/anthropic/`, `internal/platform/systemone/typesafe/` |
 | Add an API with the Chat Completions shape | core.md "Add a Provider" | one `chatcompletions.New` in `newLLM` (`internal/app/models.go`) |
-| Add a background or a scheduled job | core.md "Background Jobs" | `internal/auth/jobs.go`, `internal/app/worker.go`, `migrations/*_create_auth_queue.sql` |
+| Add a background or a scheduled job | core.md "Background Jobs" | `internal/auth/jobs.go`, `internal/app/worker.go` |
 | Add or change a route, a handler, a template | http.md | `internal/note/http.go` |
 | Change the look: colors, accent, font, shapes, a component | style.md | `internal/platform/web/static/style.css`, `just theme "#2563eb"` |
 | Stream a response (SSE) | http.md "Streaming (SSE)" | `internal/chat/http.go`, `internal/platform/web/sse.go` |
@@ -103,16 +110,16 @@ A task is done only when all these checks pass:
    exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
    and the gofmt check. Run `go fix ./...` to apply the modernizers.
    core.md "Development Checks" tells how to fix each finding.
-3. `just types` — compiles the code and the tests without a database.
+3. `just types` — compiles the code and the tests without running them.
 4. `just complexity` — cognitive complexity must be 10 or less.
-5. `just test` — needs Docker. It starts `postgres-test` on port 5433.
-   When that port is busy, set `POSTGRES_TEST_PORT`. The tests run in a
-   random order; `just test -shuffle=<seed>` repeats a failed order.
+5. `just test` — each test gets its own SQLite file, so the tests need
+   no Docker. The tests run in a random order;
+   `just test -shuffle=<seed>` repeats a failed order.
 
 `just ci` runs all of these plus govulncheck. When a template, `style.css`, or an
 htmx flow changes, also check the page in a browser, in the light and the
 dark theme: httptest cannot see a CSP
-violation or a broken swap. When a check cannot run (for example, Docker
+violation or a broken swap. When a check cannot run (for example, a tool
 is not available), report that. Never report a check that did not run as
 passed.
 
@@ -138,48 +145,47 @@ shell comments. Go doc comments still start with the symbol name
 ## Architecture
 
 Request flow: `internal/app` (middleware + mux) → `internal/<feature>/http.go`
-→ `service.go` → `repository.go` ← `postgres.go`
+→ `service.go` → `repository.go` ← `sqlite.go`
 
-Job flow: `cmd/api worker` → `app.NewWorker` → `internal/<feature>/jobs.go`
-→ `service.go` → `repository.go` ← `postgres.go`
+Job flow: `cmd/api` (`serve`) → `app.NewWorker` → `internal/<feature>/jobs.go`
+→ `service.go` → `repository.go` ← `sqlite.go`
 
-Job life cycle: one message in a PgQue queue (the `pgque` schema). Only
-`internal/platform/queue` calls PgQue and writes `job_schedules` and
-`queue_batch_runs`.
+Job life cycle: one row in `queue_messages`. Only `internal/platform/queue`
+reads and writes `queue_messages` and `queue_schedules`.
 
-- A migration creates the queue of a feature and subscribes the consumer
-  `worker` (`pgque.create_queue`, `pgque.subscribe`).
-- `queue.Send` or a schedule slot calls `pgque.send`. One worker is
-  active (a session advisory lock); it calls `pgque.ticker()` each second.
-  A tick closes a batch.
-- Each consumer opens its next batch, runs the handler of each message
-  type in order, and finishes the batch in one transaction. One statement
-  reads the batch once and stores all failures: `pgque.event_retry_raw`
-  for a retry after a backoff, `pgque.event_dead` after `max_retries` or
-  for `queue.Permanent`. Then `pgque.ack` closes the batch.
-- SIGTERM gives the handlers 10 s. A batch with a stopped handler stays
-  open and comes back as a whole, without the cost of a retry. A lost lock
-  stops the handlers at once.
-- A batch that comes back open after a crash counts a run in
-  `queue_batch_runs`. After 3 such runs, the worker skips the handlers and
-  sends each message to the retry queue.
-- The maintenance (each 10 s) moves the due retries, rotates the event
-  tables, and deletes dead letters after 7 days.
-- A handler that ignores ctx blocks its consumer until the process exits.
-  A type without a handler retries and then goes to the dead letter queue.
+- `queue.Send` (in the transaction of the write) or a schedule slot adds
+  a row. A feature needs no migration for its jobs.
+- The worker runs in the server process. Each second it sends the due
+  schedule slots and claims the due messages one at a time, in `run_at`
+  order. A claim is one statement: it moves `run_at` to the end of a
+  lease (the longest handler timeout + 1 minute) and counts the run.
+- Done: the row is deleted. Failure: a retry after a backoff (15 s,
+  doubled, up to 1 h, plus jitter). After 5 retries, or for
+  `queue.Permanent`, the row becomes a dead letter (`dead_at`,
+  `last_error`).
+- A crash leaves the claimed row; it is due again when the lease ends.
+  After 6 runs that did not finish, the worker makes it a dead letter
+  without a handler run.
+- SIGTERM gives a running handler 10 s. A stopped message returns to the
+  queue at once, without the cost of a retry.
+- The maintenance (each minute) deletes dead letters after 7 days.
+- A handler that ignores ctx blocks the worker until the process exits.
+  A type without a handler retries and then becomes a dead letter.
 - The rules: core.md "Background Jobs" and database.md "Background Jobs".
-  Monitoring queries and limits: README "Operate the queue".
+  Monitoring queries: README "Operate the queue".
 
 ```
-cmd/api/          main, run(), subcommands (migrate, adduser, worker), debug listener
-migrations/       embedded SQL, append-only; *_install_pgque.sql is vendored
+cmd/api/          main, run(), serve() (HTTP server + worker), subcommands
+                  (migrate, adduser, backup), debug listener
+migrations/       embedded SQL, append-only
 internal/
   platform/       shared infrastructure; imports no feature
     config/       Config, Load(getenv), Validate
-    database/     pgx pool + migrator
+    database/     Open (SQLite settings), WithTx, the time text, Backup,
+                  migrator
     logging/      slog + context-carried log attributes
-    queue/        jobs on PgQue: Send, Worker (Consumer, Handle, Schedule, Run),
-                  retries, dead letters, one active worker
+    queue/        jobs on a SQLite table: Send, Worker (Handle, Schedule,
+                  Run, RunDue), retries, dead letters
     llm/          text models: Provider, Router, Fake; anthropic/ (Claude,
                   Bedrock), chatcompletions/ (Mistral, xAI, local servers);
                   both on net/http
@@ -193,24 +199,24 @@ internal/
   note/           list with keyset pages — copy it for a new feature
   chat/           LLM example: streams the answer over SSE (no storage)
   triage/         System One example: routes a message (no storage)
-  testdb/         a private, migrated database per test
+  testdb/         a private, migrated SQLite file per test
 ```
 
 ## Commands
 
 ```bash
-just compose         # full stack in Docker (api + worker + postgres)
-just app             # API on the host (needs: docker compose up postgres -d)
-just worker          # the background jobs on the host
-just test            # starts postgres-test, runs go test -race -shuffle=on ./...
+just compose         # the app in Docker; the SQLite file is in the app_data volume
+just app             # the app (server + worker) on the host; data/app.db
+just test            # go test -race -shuffle=on ./... (no Docker)
 just test -run TestNotes   # extra arguments go to go test
 just ci              # lint + types + complexity + test + vulncheck
 just fmt / lint / types / complexity / build / migrate
 just makemigration create_toys_table
 just theme "#2563eb"                 # new accent color
 just adduser bob@example.com "Bob"   # prints a generated password once
-go doc github.com/jackc/pgx/v5.CollectRows      # the API of a symbol
-go doc -src github.com/jackc/pgx/v5.CollectRows # its source
+just backup backups/app-$(date +%F).db  # a consistent copy while the app runs
+go doc database/sql.DB.QueryRowContext       # the API of a symbol
+go doc -src modernc.org/sqlite.Error.Code    # its source
 ```
 
 Read the API of a package with `go doc` before you call it. Do not guess

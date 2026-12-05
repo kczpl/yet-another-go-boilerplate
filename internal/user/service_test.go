@@ -156,9 +156,9 @@ func TestGetUnknownID(t *testing.T) {
 
 func TestAuthenticateRejectsOversizedPasswordBeforeDatabase(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	svc := user.NewService(user.NewRepo(pool))
-	pool.Close()
+	db := testdb.New(t)
+	svc := user.NewService(user.NewRepo(db))
+	_ = db.Close()
 	_, err := svc.Authenticate(t.Context(), "unknown@example.com", strings.Repeat("x", 513))
 	if !errors.Is(err, user.ErrInvalidCredentials) {
 		t.Fatalf("error = %v, want ErrInvalidCredentials before database access", err)

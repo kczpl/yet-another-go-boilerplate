@@ -2,25 +2,19 @@ package queue
 
 import "time"
 
-// WorkerLockID is the session advisory lock of the active worker.
-const WorkerLockID = workerLockID
-
-// SetClock replaces the clock of the schedules, so a test can move to the
-// next slot without a wait. The ticks and the retries use the database
-// clock.
+// SetClock replaces the clock of the worker, so a test can move to a due
+// retry or to the next slot without a wait. Send uses the SQL clock.
 func SetClock(w *Worker, now func() time.Time) {
 	w.now = now
 }
 
-// SetShutdownGrace replaces the grace period that Run gives to the running
-// handlers.
+// SetShutdownGrace replaces the grace period that Run gives to a running
+// handler.
 func SetShutdownGrace(w *Worker, grace time.Duration) {
 	w.grace = grace
 }
 
-// SetIntervals replaces the tick period of the active worker and the wait
-// of a worker that did not get the worker lock.
-func SetIntervals(w *Worker, tick, standby time.Duration) {
-	w.tick = tick
-	w.standby = standby
+// SetPollInterval replaces the wait of an idle worker.
+func SetPollInterval(w *Worker, poll time.Duration) {
+	w.poll = poll
 }

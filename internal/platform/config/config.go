@@ -18,11 +18,13 @@ import (
 type Config struct {
 	// Env is one of: development, staging, production. An unset
 	// ENVIRONMENT means production, so a missing variable fails closed.
-	Env         string
-	LogLevel    slog.Level
-	Host        string
-	Port        string
-	DatabaseURL string
+	Env      string
+	LogLevel slog.Level
+	Host     string
+	Port     string
+	// DatabasePath is the path of the SQLite file, for example
+	// /data/app.db. database.Open creates the file and its directory.
+	DatabasePath string
 
 	// ClientIPHeader names the header in which a trusted reverse proxy
 	// sends the client address, for example X-Forwarded-For. The login
@@ -72,14 +74,14 @@ type Config struct {
 }
 
 // Load reads the configuration from getenv (usually os.Getenv). Tests pass
-// their own getenv. Only development gets a default DATABASE_URL.
+// their own getenv. Only development gets a default DATABASE_PATH.
 func Load(getenv func(string) string) Config {
 	cfg := Config{
 		Env:             cmp.Or(getenv("ENVIRONMENT"), "production"),
 		LogLevel:        parseLogLevel(getenv("LOG_LEVEL")),
 		Host:            cmp.Or(getenv("HOST"), "localhost"),
 		Port:            cmp.Or(getenv("PORT"), "8080"),
-		DatabaseURL:     getenv("DATABASE_URL"),
+		DatabasePath:    getenv("DATABASE_PATH"),
 		ClientIPHeader:  getenv("CLIENT_IP_HEADER"),
 		DebugAddr:       getenv("DEBUG_ADDR"),
 		LLMModel:        cmp.Or(getenv("LLM_MODEL"), "fake/echo"),
@@ -96,7 +98,7 @@ func Load(getenv func(string) string) Config {
 	// A development convenience only. Validate keeps the other
 	// environments explicit.
 	if cfg.Development() {
-		cfg.DatabaseURL = cmp.Or(cfg.DatabaseURL, "postgres://app:app@localhost:5432/app")
+		cfg.DatabasePath = cmp.Or(cfg.DatabasePath, "data/app.db")
 	}
 	return cfg
 }
@@ -110,8 +112,12 @@ func (c Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("ENVIRONMENT must be development, staging, or production, got %q", c.Env))
 	}
-	if !c.Development() && c.DatabaseURL == "" {
-		errs = append(errs, errors.New("DATABASE_URL is required outside development (set ENVIRONMENT=development for local defaults)"))
+	if !c.Development() && c.DatabasePath == "" {
+		errs = append(errs, errors.New("DATABASE_PATH is required outside development (set ENVIRONMENT=development for local defaults)"))
+	}
+	// The SQLite driver cuts its connection string at the first "?".
+	if strings.Contains(c.DatabasePath, "?") {
+		errs = append(errs, errors.New(`DATABASE_PATH must not contain "?"`))
 	}
 	switch strings.ToLower(c.logLevelInput) {
 	case "", "debug", "info", "warn", "error":

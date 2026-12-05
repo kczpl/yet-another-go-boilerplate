@@ -27,8 +27,8 @@ func TestLoadDefaultsToProduction(t *testing.T) {
 		t.Errorf("Env = %q, want production — a missing ENVIRONMENT must fail closed", cfg.Env)
 	}
 	err := cfg.Validate()
-	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
-		t.Fatalf("Validate = %v, want a DATABASE_URL error for an empty environment", err)
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_PATH") {
+		t.Fatalf("Validate = %v, want a DATABASE_PATH error for an empty environment", err)
 	}
 }
 
@@ -36,8 +36,8 @@ func TestLoadDevelopmentDefaults(t *testing.T) {
 	t.Parallel()
 	cfg := config.Load(devEnv(nil))
 
-	if cfg.DatabaseURL == "" {
-		t.Error("DatabaseURL default missing in development")
+	if cfg.DatabasePath == "" {
+		t.Error("DatabasePath default missing in development")
 	}
 	if cfg.Addr() != "localhost:8080" {
 		t.Errorf("Addr = %q, want localhost:8080", cfg.Addr())
@@ -52,13 +52,13 @@ func TestValidateProductionRequiresExplicitConfig(t *testing.T) {
 
 	cfg := config.Load(getenvFrom(map[string]string{"ENVIRONMENT": "production"}))
 	err := cfg.Validate()
-	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
-		t.Fatalf("Validate = %v, want a DATABASE_URL error for bare production config", err)
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_PATH") {
+		t.Fatalf("Validate = %v, want a DATABASE_PATH error for bare production config", err)
 	}
 
 	cfg = config.Load(getenvFrom(map[string]string{
-		"ENVIRONMENT":  "production",
-		"DATABASE_URL": "postgres://user:pass@db:5432/app",
+		"ENVIRONMENT":   "production",
+		"DATABASE_PATH": "/data/app.db",
 	}))
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate with full config: %v, want nil", err)
@@ -72,6 +72,16 @@ func TestValidateRejectsUnknownEnvironment(t *testing.T) {
 	err := cfg.Validate()
 	if err == nil || !strings.Contains(err.Error(), "ENVIRONMENT") {
 		t.Fatalf("Validate = %v, want an ENVIRONMENT error for a typo'd env", err)
+	}
+}
+
+func TestValidateRejectsQuestionMarkInDatabasePath(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Load(devEnv(map[string]string{"DATABASE_PATH": "data/app.db?mode=ro"}))
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_PATH") {
+		t.Fatalf("Validate = %v, want a DATABASE_PATH error", err)
 	}
 }
 

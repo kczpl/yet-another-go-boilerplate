@@ -6,26 +6,25 @@ paths:
 
 # Testing Rules
 
-Tests run against a **real PostgreSQL** — never mock the database.
+Tests run against a **real SQLite database** — never mock the database.
 
 ## The testdb Pattern
 
 ```go
-pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
+db := testdb.New(t) // private, fully migrated SQLite file in t.TempDir()
 ```
 
-- `testdb.New` clones a migrated template database (`CREATE DATABASE ...
-  TEMPLATE`, a few ms) so every test owns a pristine database. Commits are
-  fine; there is no shared state and no rollback trickery.
+- `testdb.New` creates a new file in the temporary directory of the test
+  and applies the migrations (a few ms), so every test owns a pristine
+  database. Commits are fine; there is no shared state and no rollback
+  trickery. The file goes away with the temporary directory.
 - `t.Parallel()` is safe and encouraged — databases are independent.
-- Requires the compose service: `docker compose up postgres-test -d`
-  (`just test` does this for you). If it's down, tests fail with
-  instructions. `POSTGRES_TEST_PORT` overrides the port (default 5433).
-- Schema changes are picked up automatically: the template name includes a
-  hash of the embedded migrations. Setup and cleanup have finite deadlines.
-  The postgres-test service uses the test profile and tmpfs.
-- `testdb.New` opens the pool with `database.Connect`, so tests get the
-  production pool settings, for example `statement_timeout`.
+- The tests need no server and no Docker.
+- `testdb.New` opens the file with `database.Open`, so tests get the
+  production settings, for example `foreign_keys` and `busy_timeout`.
+- `testdb.NewAt(t, path)` takes the path of the file. Use it when a test
+  opens the file a second time, for example through `run` in `cmd/api`
+  or as a second process.
 
 ## The Race Detector
 
@@ -69,9 +68,8 @@ pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
   - `models_test.go` — `app.NewModels`: both default models answer, each
     provider registers with its key or its URL, and a model of a provider
     without its key stops startup.
-  - `worker_test.go` — `app.NewWorker` as `cmd/api worker` wires it: the
-    hourly schedule sends the session cleanup to the auth queue of the
-    migrations, and the cleanup runs.
+  - `worker_test.go` — `app.NewWorker` as `cmd/api` wires it: the
+    hourly schedule sends the session cleanup, and the cleanup runs.
   - `health_test.go` — the probes and the static assets.
   - `security_test.go` — the security invariants.
 - `newClient` loads the production config (an empty environment), so the
@@ -97,29 +95,25 @@ pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
   error must not contain the key or the request text. An error event in
   the stream and a line over the cap also need a test.
   `TestNewKeepsTheBasePath` checks the Bedrock route (`/anthropic/`).
-- The job queue (`internal/platform/queue`) tests against PgQue in a real
-  database. Each test creates its own queue and consumer with SQL
-  (`newPool`). A test drives the worker with `RunDue`: it sends the due
-  schedule slots, runs the maintenance, forces a tick on each consumed
-  queue, and runs every ready batch. A test never waits for a backoff: it
-  moves `ev_retry_after` of `pgque.retry_queue` with SQL
-  (`makeRetriesDue`). A test of `Run` sets short intervals with
-  `SetIntervals` and waits for a handler signal or a log record, never
-  for time. `export_test.go` also gives the tests `SetClock` (the clock
-  of the schedules), `SetShutdownGrace`, and `WorkerLockID`. A test
-  simulates a crash with `openBatchAndCrash`: it opens a batch with SQL
-  and stores the earlier runs. `queue_test.go` covers the send, the
-  handlers, the retries, the dead letters, the batch runs, and the
-  maintenance; `worker_test.go` covers the registration, the schedules,
-  and `Run`. Keep the tests of these invariants: a send joins the
-  transaction, a failure retries only its message with the backoff and
-  then goes to the dead letter queue, the log names that result,
-  `Permanent` skips the retries, a batch that does not finish in 3 runs
-  retries its messages, each schedule slot goes out once across workers,
-  one worker is active and another worker takes over, a lost lock stops
-  the handlers, the startup check retries, the maintenance rotates the
-  tables and purges old dead letters, the logs omit the payload, and a
-  shutdown finishes the batch or returns it without the cost of a retry.
+- The job queue (`internal/platform/queue`) tests against a real SQLite
+  file from `testdb.New`. A test drives the worker with `RunDue`: it runs
+  the maintenance, sends the due schedule slots, and runs every due
+  message. A test never waits for a backoff or a lease: it moves the
+  clock of the worker with `SetClock` (the test type `clock` follows the
+  real time plus an offset). A test of `Run` sets a short poll with
+  `SetPollInterval` and a short grace with `SetShutdownGrace`, and waits
+  for a handler signal, never for time. A test simulates a crash with
+  SQL: it sets `runs` and `run_at` as a claim does and stores no result.
+  `queue_test.go` covers the send, the handlers, the retries, the dead
+  letters, the crashes, and the maintenance; `worker_test.go` covers the
+  schedules and `Run`. Keep the tests of these invariants: a send joins
+  the transaction, a failure retries with the backoff and then becomes a
+  dead letter, the log names that result, `Permanent` skips the retries,
+  a crashed run runs again after its lease, a crash loop becomes a dead
+  letter, each schedule slot goes out once across two workers, the
+  maintenance purges old dead letters, the logs omit the payload, and a
+  shutdown finishes the message in the grace period or returns it without
+  the cost of a retry.
 - A feature with jobs tests the rules in `service_test.go` and the
   wiring through `app.NewWorker` and `RunDue` in
   `internal/app/worker_test.go`.
@@ -157,10 +151,13 @@ pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
   complexity, tests, and vulncheck) on your machine before each commit.
   `just test` passes extra arguments safely and disables result caching
   so database tests run on every invocation.
+- `cmd/api/main_test.go` runs `run` as production does: `adduser`,
+  `backup`, the bad arguments, and the server with its worker.
 - Keep the job queue tests (see What to Test Where).
-- Keep migration tests for rollback, parallel calls, late files,
-  cancellation, and the statement timeout (a migration that runs longer
-  than the pool's `statement_timeout` must still succeed). Keep HTTP tests
-  for database failures, the probes, and htmx cache headers.
+- Keep migration tests for rollback, parallel calls on two handles, late
+  files, cancellation, a table rebuild that keeps the child rows, and a
+  file that breaks a foreign key. Keep the tests of the connection
+  settings and the time text (`database_test.go`). Keep HTTP tests for
+  database failures, the probes, and htmx cache headers.
 - Browser verification complements httptest. HTTP tests cannot detect CSP
   violations or a broken DOM swap. Use a browser when the htmx flow changes.

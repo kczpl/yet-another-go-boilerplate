@@ -2,90 +2,55 @@ package queue
 
 import (
 	"context"
-	"errors"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math/rand/v2"
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 )
 
 const (
-	// tickInterval is the period of the PgQue ticker. The ticker of a
-	// queue also waits for its tick lag (3 seconds by default) or for 500
-	// new messages.
-	tickInterval = time.Second
-	// pollInterval is the longest wait of an idle consumer. A tick of the
-	// active worker wakes the consumers earlier.
-	pollInterval = 5 * time.Second
-	// maintenanceInterval is the period of the retry move, the table
-	// rotation, and the purge of old rows.
-	maintenanceInterval = 10 * time.Second
-	// scheduleInterval is the period of the schedule check.
-	scheduleInterval = time.Second
-	// standbyInterval is the wait of a worker that did not get the
-	// worker lock before it asks again.
-	standbyInterval = 5 * time.Second
-	// errorDelay is the wait after a failed query, for example while the
-	// database restarts.
+	// pollInterval is the wait of an idle worker before it asks for due
+	// messages again.
+	pollInterval = time.Second
+	// maintenanceInterval is the period of the purge of old dead letters.
+	maintenanceInterval = time.Minute
+	// errorDelay is the wait after a failed query, for example when
+	// another process holds the write lock for a long time.
 	errorDelay = 5 * time.Second
-	// stepTimeout limits one task of the active worker, for example one
-	// maintenance pass. Each statement also has the statement_timeout of
-	// the pool.
-	stepTimeout = 30 * time.Second
-	// finishTimeout limits the transaction that finishes a batch. The
-	// transaction reads the batch once, so its time grows with the size
-	// of the batch.
-	finishTimeout = time.Minute
-	// shutdownGrace is the time that the running handlers get after Run
-	// ends. Then their contexts end. Keep the stop grace period of the
-	// container longer (docker-compose.yml: 15s).
+	// leaseMargin is added to the longest handler timeout. A running
+	// message is not due until its lease ends. After a crash, the message
+	// becomes due again at the end of the lease.
+	leaseMargin = time.Minute
+	// storeTimeout limits the write of one result.
+	storeTimeout = 10 * time.Second
+	// shutdownGrace is the time that a running handler gets after the end
+	// of the Run context. Then its context ends. Keep the stop grace
+	// period of the container longer (docker-compose.yml: 15s).
 	shutdownGrace = 10 * time.Second
-	// shutdownHardLimit is the time that the handlers get to return after
-	// their contexts end.
+	// shutdownHardLimit is the time that a handler gets to return after
+	// its context ends.
 	shutdownHardLimit = 2 * time.Second
-	// keepDead is the retention time of the dead letters of a consumed
-	// queue and of the run counts of old batches.
+	// keepDead is the retention time of the dead letters.
 	keepDead = 7 * 24 * time.Hour
-	// maxBatchRuns is the number of runs of a batch that did not finish,
-	// for example after a crash. After that, the worker skips the
-	// handlers and sends each message to the retry queue.
-	maxBatchRuns = 3
 )
 
-var (
-	errNoConsumers    = errors.New("queue: the worker has no consumers")
-	errNoSubscription = errors.New("queue: no subscription")
-)
-
-// Worker runs the consumers of PgQue queues. Register all consumers,
-// handlers, and schedules before Run or RunDue.
-//
-// The code of the worker has three files: worker.go has the registration
-// and the entry points, worker_lead.go has the work of the active worker,
-// and worker_batch.go has the batches of a consumer.
+// Worker runs the handlers of the message types. Register all handlers
+// and schedules before Run or RunDue.
 type Worker struct {
-	db        *pgxpool.Pool
+	db        *sql.DB
 	logger    *slog.Logger
-	consumers []*Consumer
+	handlers  map[string]registration
 	schedules []*schedule
 
-	now     func() time.Time
-	grace   time.Duration
-	tick    time.Duration
-	standby time.Duration
-}
-
-// Consumer receives the batches of one subscription: a consumer name on a
-// queue. It must handle every message type of its queue.
-type Consumer struct {
-	queue    string
-	name     string
-	handlers map[string]registration
-	// wake gets a signal after a tick, so the consumer asks for the next
-	// batch at once.
-	wake chan struct{}
+	now   func() time.Time
+	grace time.Duration
+	poll  time.Duration
 }
 
 type registration struct {
@@ -94,227 +59,291 @@ type registration struct {
 }
 
 type schedule struct {
-	queue, typ    string
+	typ           string
 	every, offset time.Duration
 	// last is the last slot that this worker handled. The row in
-	// job_schedules is the source of truth across workers.
+	// queue_schedules is the source of truth across processes.
 	last time.Time
 }
 
-// NewWorker returns a worker without consumers.
-func NewWorker(db *pgxpool.Pool, logger *slog.Logger) *Worker {
-	return &Worker{
-		db:      db,
-		logger:  logger,
-		now:     time.Now,
-		grace:   shutdownGrace,
-		tick:    tickInterval,
-		standby: standbyInterval,
-	}
+// result is the result of one run.
+type result struct {
+	err  error
+	took time.Duration
+	// delay is the wait before the next run of a failed message.
+	delay time.Duration
+	// dead marks a message that becomes a dead letter.
+	dead bool
+	// stopped marks a run that the end of the handler context stopped.
+	stopped bool
 }
 
-// Consumer registers the consumer name on queue and returns it. A
-// migration must create the queue and subscribe the consumer
-// (pgque.create_queue, pgque.subscribe): Run checks the subscription.
-// Consumer panics on an invalid name or on a second registration.
-func (w *Worker) Consumer(queue, name string) *Consumer {
-	switch {
-	case !validName(queue) || !validName(name):
-		panic(fmt.Sprintf("queue: invalid consumer %q of the queue %q", name, queue))
-	case slices.ContainsFunc(w.consumers, func(c *Consumer) bool { return c.queue == queue && c.name == name }):
-		panic(fmt.Sprintf("queue: a second consumer %s of the queue %s", name, queue))
+// NewWorker returns a worker without handlers.
+func NewWorker(db *sql.DB, logger *slog.Logger) *Worker {
+	return &Worker{
+		db:       db,
+		logger:   logger,
+		handlers: map[string]registration{},
+		now:      time.Now,
+		grace:    shutdownGrace,
+		poll:     pollInterval,
 	}
-	c := &Consumer{queue: queue, name: name, handlers: map[string]registration{}, wake: make(chan struct{}, 1)}
-	w.consumers = append(w.consumers, c)
-	return c
 }
 
 // Handle registers the handler of the message type typ. Each run gets
 // timeout. Handle panics on an invalid type, a second handler for one
 // type, or a timeout that is not positive.
-func (c *Consumer) Handle(typ string, timeout time.Duration, h Handler) {
+func (w *Worker) Handle(typ string, timeout time.Duration, h Handler) {
 	switch {
 	case !validName(typ):
 		panic(fmt.Sprintf("queue: invalid message type %q", typ))
-	case c.handlers[typ].handler != nil:
+	case w.handlers[typ].handler != nil:
 		panic(fmt.Sprintf("queue: a second handler for %s", typ))
 	case timeout <= 0 || h == nil:
 		panic(fmt.Sprintf("queue: %s needs a handler and a positive timeout", typ))
 	}
-	c.handlers[typ] = registration{handler: h, timeout: timeout}
+	w.handlers[typ] = registration{handler: h, timeout: timeout}
 }
 
-// Schedule sends a message of type typ to queue once in each interval of
-// length every. The slots start at offset after the start of each
-// interval, in UTC: with every = 24h and offset = 3h, the message goes
-// out daily at 03:00 UTC. A weekly interval starts on Monday.
+// Schedule sends a message of type typ once in each interval of length
+// every. The slots start at offset after the start of each interval, in
+// UTC: with every = 24h and offset = 3h, the message goes out daily at
+// 03:00 UTC. A weekly interval starts on Monday.
 //
-// The active worker sends each slot once; the row of typ in
-// job_schedules keeps the last slot across workers. A retry or a crash
-// can run the message again, as for every message. A failed slot retries
-// with the backoff, so with a short interval it can run after the next
-// slot. The worker sends the current slot when it becomes active, but it
-// does not send the slots that it missed while no worker ran. The
-// payload is {"slot": "<RFC 3339>"}.
+// The row of typ in queue_schedules keeps the last slot, so each slot
+// goes out once, also after a restart. A retry or a crash can run the
+// message again, as for every message. The worker sends the current slot
+// when it starts, but it does not send the slots that it missed while
+// the process did not run. The payload is {"slot": "<RFC 3339>"}.
 //
-// Schedule panics when no consumer of queue handles typ, when typ has a
-// schedule, when every is less than 1 minute, or when offset is not in
-// [0, every).
-func (w *Worker) Schedule(queue, typ string, every, offset time.Duration) {
+// Schedule panics when typ has no handler, when typ has a schedule, when
+// every is less than 1 minute, or when offset is not in [0, every).
+func (w *Worker) Schedule(typ string, every, offset time.Duration) {
 	switch {
-	case !slices.ContainsFunc(w.consumers, func(c *Consumer) bool { return c.queue == queue && c.handlers[typ].handler != nil }):
-		panic(fmt.Sprintf("queue: schedule %s without a consumer of the queue %s that handles it", typ, queue))
+	case w.handlers[typ].handler == nil:
+		panic(fmt.Sprintf("queue: schedule %s without a handler", typ))
 	case every < time.Minute || offset < 0 || offset >= every:
 		panic(fmt.Sprintf("queue: schedule %s needs every >= 1m and 0 <= offset < every", typ))
 	case slices.ContainsFunc(w.schedules, func(s *schedule) bool { return s.typ == typ }):
 		panic(fmt.Sprintf("queue: a second schedule for %s", typ))
 	}
-	w.schedules = append(w.schedules, &schedule{queue: queue, typ: typ, every: every, offset: offset})
+	w.schedules = append(w.schedules, &schedule{typ: typ, every: every, offset: offset})
 }
 
-// Run runs the worker until ctx ends. Only one worker of the database is
-// active at a time: the worker that holds the worker lock. The active
-// worker runs the PgQue ticker and maintenance, sends the schedule slots,
-// and runs the consumers. Another worker waits and takes over when the
-// active worker stops.
+// Run runs the worker until ctx ends. Each second it sends the due
+// schedule slots and runs the due messages, one after another. Each
+// minute it deletes the dead letters that are older than 7 days. It logs
+// a failed query and tries again later.
 //
-// When ctx ends, the consumers stop asking for batches, and the running
-// handlers get up to 10 seconds. After that their contexts end. A batch
-// with a stopped handler stays open and comes back to the next active
-// worker as a whole. The stopped run does not count.
-//
-// Run returns an error when the worker has no consumer or a consumer has
-// no subscription. It retries a check that fails for another reason, for
-// example during a database restart.
-func (w *Worker) Run(ctx context.Context) error {
-	if err := w.waitForCheck(ctx); err != nil || ctx.Err() != nil {
-		return err
-	}
-	w.logger.Info("worker started", "consumers", w.names())
-	waiting := false
-	for ctx.Err() == nil {
-		lock, err := tryLock(ctx, w.db)
-		switch {
-		case err != nil:
-			w.logError(ctx, "taking the worker lock", err)
-			sleep(ctx, errorDelay, nil)
-		case lock == nil:
-			if !waiting {
-				w.logger.Info("worker waits; another worker is active")
-				waiting = true
-			}
-			sleep(ctx, w.standby, nil)
-		default:
-			waiting = false
-			w.lead(ctx, lock)
-		}
-	}
+// When ctx ends, the worker takes no new message, and a running handler
+// gets up to 10 seconds. After that its context ends. A stopped message
+// returns to the queue, and the stopped run does not count as a retry.
+func (w *Worker) Run(ctx context.Context) {
+	w.logger.Info("worker started", "message_types", slices.Sorted(maps.Keys(w.handlers)))
+	// The handlers do not end with ctx. They get the grace period first.
+	handlerCtx, stopHandlers := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopHandlers()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.loop(ctx, handlerCtx)
+	}()
+	<-ctx.Done()
+	w.drain(done, stopHandlers)
 	w.logger.Info("worker stopped")
-	return nil
 }
 
-// RunDue runs the work of one step of the active worker without a wait:
-// it sends the due schedule slots, runs the maintenance, forces a tick on
-// each consumed queue, and runs the batches of each consumer until no
-// batch is ready. It returns the number of messages that it handled.
-// Tests use it in place of Run. RunDue does not take the worker lock, so
-// do not call it while Run runs on the same database.
+// RunDue runs one pass of the worker without a wait: it runs the
+// maintenance, sends the due schedule slots, and runs every due message.
+// It returns the number of messages that it handled. Tests use it in
+// place of Run.
 func (w *Worker) RunDue(ctx context.Context) (int, error) {
-	if err := w.prepareDue(ctx); err != nil {
+	if err := w.maintain(ctx); err != nil {
 		return 0, err
 	}
+	return w.runDue(ctx, ctx)
+}
+
+// loop runs the passes of Run until ctx ends. The handlers use
+// handlerCtx, which ends later than ctx.
+func (w *Worker) loop(ctx, handlerCtx context.Context) {
+	var maintained time.Time
+	for ctx.Err() == nil {
+		if now := w.now(); now.Sub(maintained) >= maintenanceInterval {
+			maintained = now
+			w.logError(ctx, "running the maintenance", w.maintain(ctx))
+		}
+		delay := w.poll
+		if _, err := w.runDue(ctx, handlerCtx); err != nil {
+			w.logError(ctx, "running the due messages", err)
+			delay = errorDelay
+		}
+		sleep(ctx, delay)
+	}
+}
+
+// runDue sends the due schedule slots and runs the due messages until no
+// message is due or ctx ends. It returns the number of messages that it
+// handled.
+func (w *Worker) runDue(ctx, handlerCtx context.Context) (int, error) {
+	if err := w.sendSchedules(ctx); err != nil {
+		return 0, err
+	}
+	lease := w.lease()
 	handled := 0
-	for _, c := range w.consumers {
-		for found := true; found; {
-			n, ok, err := w.handleBatch(ctx, ctx, c)
-			handled += n
-			if err != nil {
-				return handled, err
-			}
-			found = ok
+	for ctx.Err() == nil {
+		msg, found, err := claim(ctx, w.db, w.now(), lease)
+		if err != nil || !found {
+			return handled, err
+		}
+		handled++
+		if err := w.handle(handlerCtx, msg); err != nil {
+			return handled, err
 		}
 	}
 	return handled, nil
 }
 
-// prepareDue checks the consumers, sends the due schedule slots, runs the
-// maintenance, and makes a tick on each consumed queue. Each call is a
-// separate transaction, so the tick sees the messages of the earlier
-// calls.
-func (w *Worker) prepareDue(ctx context.Context) error {
-	if err := w.check(ctx); err != nil {
-		return err
+// handle runs the handler of msg and stores the result. A message that
+// did not finish in its earlier runs, for example because the process
+// crashed, becomes a dead letter when it has no retry left: its handler
+// does not run again.
+func (w *Worker) handle(ctx context.Context, msg Message) error {
+	ctx = messageContext(ctx, msg)
+	var r result
+	if msg.Retries > maxRetries {
+		r = result{err: fmt.Errorf("the message did not finish in %d runs", msg.Retries), dead: true}
+	} else {
+		r = w.run(ctx, msg)
 	}
-	if err := w.sendSchedules(ctx, w.db); err != nil {
-		return err
+	// The result must reach the database also after ctx ends.
+	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	if err := store(storeCtx, w.db, msg.ID, r, w.now()); err != nil {
+		return fmt.Errorf("storing the result of message %d: %w", msg.ID, err)
 	}
-	if err := w.maintain(ctx, w.db); err != nil {
-		return err
-	}
-	for _, queue := range w.queues() {
-		if err := forceTick(ctx, w.db, queue); err != nil {
-			return fmt.Errorf("forcing a tick of %s: %w", queue, err)
-		}
-	}
-	if _, err := tick(ctx, w.db); err != nil {
-		return fmt.Errorf("ticking: %w", err)
-	}
+	w.logResult(ctx, r)
 	return nil
 }
 
-// waitForCheck runs check until it succeeds or ctx ends. It returns a
-// missing consumer and a missing subscription at once: a retry cannot fix
-// them. It logs another error and tries again.
-func (w *Worker) waitForCheck(ctx context.Context) error {
-	for {
-		err := w.check(ctx)
-		switch {
-		case err == nil || ctx.Err() != nil:
-			return nil
-		case errors.Is(err, errNoConsumers) || errors.Is(err, errNoSubscription):
+// run runs the handler of msg and sorts its error.
+func (w *Worker) run(ctx context.Context, msg Message) result {
+	start := time.Now()
+	r := result{err: w.runHandler(ctx, msg)}
+	r.took = time.Since(start)
+	switch {
+	case r.err == nil:
+	case ctx.Err() != nil:
+		// An error after the end of ctx comes from the stop, not from the
+		// message.
+		r.stopped = true
+	case isPermanent(r.err) || msg.Retries >= maxRetries:
+		r.dead = true
+	default:
+		r.delay = backoff(msg.Retries)
+	}
+	return r
+}
+
+// runHandler runs the handler of msg with its timeout. A type without a
+// handler is an error. A panic becomes an error, so the message retries
+// and the worker continues.
+func (w *Worker) runHandler(ctx context.Context, msg Message) (err error) {
+	reg, ok := w.handlers[msg.Type]
+	if !ok {
+		return fmt.Errorf("no handler for the message type %q", msg.Type)
+	}
+	ctx, cancel := context.WithTimeout(ctx, reg.timeout)
+	defer cancel()
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("handler panic: %v", p)
+		}
+	}()
+	return reg.handler(ctx, msg)
+}
+
+// lease returns the time for which a claimed message is not due: the
+// longest handler timeout plus leaseMargin.
+func (w *Worker) lease() time.Duration {
+	longest := time.Duration(0)
+	for _, reg := range w.handlers {
+		longest = max(longest, reg.timeout)
+	}
+	return longest + leaseMargin
+}
+
+// sendSchedules sends the current slot of each schedule once.
+func (w *Worker) sendSchedules(ctx context.Context) error {
+	now := w.now()
+	for _, s := range w.schedules {
+		slot := now.Add(-s.offset).Truncate(s.every).Add(s.offset).UTC()
+		if !slot.After(s.last) {
+			continue
+		}
+		payload, err := json.Marshal(map[string]time.Time{"slot": slot})
+		if err != nil {
 			return err
 		}
-		w.logger.Error("checking the consumers", "error", err)
-		sleep(ctx, errorDelay, nil)
-	}
-}
-
-// check verifies that each consumer has a subscription.
-func (w *Worker) check(ctx context.Context) error {
-	if len(w.consumers) == 0 {
-		return errNoConsumers
-	}
-	for _, c := range w.consumers {
-		ok, err := subscribed(ctx, w.db, c.queue, c.name)
+		sent, err := sendSlot(ctx, w.db, s.typ, slot, now, payload)
 		if err != nil {
-			return fmt.Errorf("checking the consumer %s of %s: %w", c.name, c.queue, err)
+			return fmt.Errorf("sending the schedule %s: %w", s.typ, err)
 		}
-		if !ok {
-			return fmt.Errorf("%w for the consumer %s of the queue %s; "+
-				"add a migration that calls pgque.create_queue and pgque.subscribe", errNoSubscription, c.name, c.queue)
+		s.last = slot
+		if sent {
+			w.logger.InfoContext(ctx, "scheduled message sent", "message_type", s.typ, "slot", slot)
 		}
 	}
 	return nil
 }
 
-// queues returns the consumed queues without duplicates.
-func (w *Worker) queues() []string {
-	var queues []string
-	for _, c := range w.consumers {
-		if !slices.Contains(queues, c.queue) {
-			queues = append(queues, c.queue)
-		}
+// maintain deletes the old dead letters.
+func (w *Worker) maintain(ctx context.Context) error {
+	if err := purgeDead(ctx, w.db, w.now().Add(-keepDead)); err != nil {
+		return fmt.Errorf("purging the dead letters: %w", err)
 	}
-	return queues
+	return nil
 }
 
-// names returns the consumers as "queue/name" for the log.
-func (w *Worker) names() []string {
-	names := make([]string, len(w.consumers))
-	for i, c := range w.consumers {
-		names[i] = c.queue + "/" + c.name
+// drain waits for the loop. When the grace period ends first, it ends the
+// handler context and waits a short time more.
+func (w *Worker) drain(done <-chan struct{}, stopHandlers context.CancelFunc) {
+	select {
+	case <-done:
+		return
+	case <-time.After(w.grace):
 	}
-	return names
+	stopHandlers()
+	select {
+	case <-done:
+		w.logger.Info("worker ended the running handler after the grace period")
+	case <-time.After(shutdownHardLimit):
+		w.logger.Error("a handler ignored the end of its context")
+	}
+}
+
+// messageContext adds the log attributes of msg to ctx.
+func messageContext(ctx context.Context, msg Message) context.Context {
+	return logging.WithAttrs(ctx,
+		slog.Int64("message_id", msg.ID),
+		slog.String("message_type", msg.Type),
+		slog.Int("message_retries", msg.Retries))
+}
+
+// logResult logs the stored result of one run. It never logs the payload.
+func (w *Worker) logResult(ctx context.Context, r result) {
+	switch {
+	case r.err == nil:
+		w.logger.InfoContext(ctx, "message done", "duration", r.took)
+	case r.stopped:
+		w.logger.InfoContext(ctx, "message stopped; it returns to the queue", "duration", r.took)
+	case r.dead:
+		w.logger.ErrorContext(ctx, "message failed; it goes to the dead letter queue",
+			"duration", r.took, "error", r.err)
+	default:
+		w.logger.WarnContext(ctx, "message failed; it will retry",
+			"duration", r.took, "error", r.err, "retry_in", r.delay)
+	}
 }
 
 // logError logs err. It ignores a nil error and an error after the end of
@@ -325,14 +354,20 @@ func (w *Worker) logError(ctx context.Context, msg string, err error) {
 	}
 }
 
-// sleep waits for d, for a signal on wake, or until ctx ends. A nil wake
-// never sends.
-func sleep(ctx context.Context, d time.Duration, wake <-chan struct{}) {
+// backoff returns the delay before the next run after retries failed
+// runs: 15s, 30s, 1m, and so on up to 1h, plus up to 25% random jitter.
+// The jitter spreads the retries of messages that failed together.
+func backoff(retries int) time.Duration {
+	d := min(15*time.Second<<min(max(retries, 0), 10), time.Hour)
+	return d + rand.N(d/4)
+}
+
+// sleep waits for d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
-	case <-wake:
 	case <-t.C:
 	}
 }

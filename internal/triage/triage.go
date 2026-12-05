@@ -5,7 +5,7 @@
 // must review the message.
 //
 // The feature keeps no data, so it has no repository.go and no
-// postgres.go. Add them when the feature must store its decisions.
+// sqlite.go. Add them when the feature must store its decisions.
 package triage
 
 import "errors"

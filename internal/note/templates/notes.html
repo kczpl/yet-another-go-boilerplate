@@ -14,7 +14,7 @@
 {{define "notes-section"}}
 <section id="notes-section" class="card">
   <h2>My notes</h2>
-  <p class="muted">The server reads your notes from PostgreSQL, one page at a time.</p>
+  <p class="muted">The server reads your notes from SQLite, one page at a time.</p>
   {{with .Error}}<p class="notice error">{{.}}</p>{{end}}
 
   {{if .Notes}}

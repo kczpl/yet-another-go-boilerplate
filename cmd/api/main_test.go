@@ -2,13 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"io"
+	"net"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
@@ -18,25 +20,25 @@ import (
 // encode to 24 base64url characters.
 var passwordPattern = regexp.MustCompile(`temporary password \(shown once\): ([A-Za-z0-9_-]{24})`)
 
-// testEnv builds a getenv that points run at the database of this test and
-// keeps every other setting on its default. An unset ENVIRONMENT means
-// production.
-func testEnv(t *testing.T) (func(string) string, *pgxpool.Pool) {
+// testEnv builds a getenv that points run at the database file of this
+// test and keeps every other setting on its default, except the values in
+// extra. An unset ENVIRONMENT means production.
+func testEnv(t *testing.T, extra map[string]string) (func(string) string, *sql.DB) {
 	t.Helper()
-	pool := testdb.New(t)
-	url := pool.Config().ConnString()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db := testdb.NewAt(t, path)
 	getenv := func(key string) string {
-		if key == "DATABASE_URL" {
-			return url
+		if key == "DATABASE_PATH" {
+			return path
 		}
-		return ""
+		return extra[key]
 	}
-	return getenv, pool
+	return getenv, db
 }
 
 func TestRunAddUser(t *testing.T) {
 	t.Parallel()
-	getenv, pool := testEnv(t)
+	getenv, db := testEnv(t, nil)
 
 	var out strings.Builder
 	err := run(t.Context(), []string{"api", "adduser", "ada@example.com", "Ada Lovelace"}, getenv, &out)
@@ -51,7 +53,7 @@ func TestRunAddUser(t *testing.T) {
 
 	// The printed password must open the account through the real login
 	// logic.
-	users := user.NewService(user.NewRepo(pool))
+	users := user.NewService(user.NewRepo(db))
 	u, err := users.Authenticate(t.Context(), "ada@example.com", match[1])
 	if err != nil {
 		t.Fatalf("authenticating with the printed password: %v", err)
@@ -61,9 +63,30 @@ func TestRunAddUser(t *testing.T) {
 	}
 }
 
+func TestRunBackupCopiesTheDatabase(t *testing.T) {
+	t.Parallel()
+	getenv, _ := testEnv(t, nil)
+	if err := run(t.Context(), []string{"api", "adduser", "ada@example.com", "Ada"}, getenv, io.Discard); err != nil {
+		t.Fatalf("run adduser: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "backups", "backup.db")
+	if err := run(t.Context(), []string{"api", "backup", file}, getenv, io.Discard); err != nil {
+		t.Fatalf("run backup: %v", err)
+	}
+	backup := testdb.NewAt(t, file)
+	var n int
+	if err := backup.QueryRowContext(t.Context(), "SELECT count(*) FROM users").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("users in the backup = %d, %v; want 1", n, err)
+	}
+	// A second backup must not overwrite the first.
+	if err := run(t.Context(), []string{"api", "backup", file}, getenv, io.Discard); err == nil {
+		t.Fatal("backup overwrote an existing file")
+	}
+}
+
 func TestRunRejectsBadArgs(t *testing.T) {
 	t.Parallel()
-	getenv, _ := testEnv(t)
+	getenv, _ := testEnv(t, nil)
 
 	tests := []struct {
 		name string
@@ -87,7 +110,7 @@ func TestRunRejectsBadArgs(t *testing.T) {
 func TestBadArgsDoNotReadConfigOrTouchDatabase(t *testing.T) {
 	t.Parallel()
 	getenv := func(string) string { t.Fatal("bad command read configuration"); return "" }
-	for _, args := range [][]string{{"api", "unknown"}, {"api", "migrate", "extra"}, {"api", "adduser"}, {"api", "worker", "extra"}} {
+	for _, args := range [][]string{{"api", "unknown"}, {"api", "migrate", "extra"}, {"api", "adduser"}, {"api", "backup"}, {"api", "worker"}} {
 		if err := run(t.Context(), args, getenv, io.Discard); err == nil {
 			t.Fatalf("accepted arguments %v", args)
 		}
@@ -114,22 +137,43 @@ func (w *signalWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestRunWorkerStopsWithTheContext(t *testing.T) {
+// freePort returns a TCP port that was free a moment ago.
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("finding a free port: %v", err)
+	}
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+	return port
+}
+
+// TestRunServeStartsTheWorker runs the server as production does. The
+// worker runs in the same process, and both stop with the context.
+func TestRunServeStartsTheWorker(t *testing.T) {
 	t.Parallel()
-	getenv, _ := testEnv(t)
+	getenv, _ := testEnv(t, map[string]string{"HOST": "127.0.0.1", "PORT": freePort(t)})
 	out := &signalWriter{want: "worker started", seen: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, []string{"api", "worker"}, getenv, out) }()
+	go func() { done <- run(ctx, []string{"api"}, getenv, out) }()
 
 	select {
 	case <-out.seen:
 	case err := <-done:
-		t.Fatalf("run worker returned before the start: %v", err)
+		t.Fatalf("run returned before the worker started: %v", err)
 	}
 	cancel()
 	if err := <-done; err != nil {
-		t.Fatalf("run worker: %v", err)
+		t.Fatalf("run: %v", err)
+	}
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	for _, want := range []string{"server stopped", "worker stopped"} {
+		if !strings.Contains(out.buf.String(), want) {
+			t.Errorf("output does not contain %q:\n%s", want, out.buf.String())
+		}
 	}
 }

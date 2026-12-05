@@ -3,7 +3,7 @@ package note
 import "context"
 
 // Repository is the storage interface of the feature. Define it here, next
-// to its consumer (Service). postgres.go implements it. The parameters
+// to its consumer (Service). sqlite.go implements it. The parameters
 // come in a fixed order: ctx, the owner id, then the resource id.
 type Repository interface {
 	Insert(ctx context.Context, userID, text string) (Note, error)

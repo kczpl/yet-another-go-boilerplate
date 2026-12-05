@@ -1,70 +1,146 @@
-// Package database provides the PostgreSQL connection pool and the schema
-// migrator. It knows nothing about the application's tables.
+// Package database opens the SQLite database and applies the schema
+// migrations. It knows nothing about the application's tables.
 package database
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
-	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/tracelog"
+	// The driver registers the name "sqlite". It is pure Go, so the build
+	// needs no C compiler (CGO_ENABLED=0).
+	_ "modernc.org/sqlite"
 )
 
-// defaultStatementTimeout stops a slow query before it holds a pool
-// connection for the whole request. The server cancels the statement, and
-// the caller gets an error.
-const defaultStatementTimeout = "5s"
+// TimeLayout is the text form of every timestamp in the database: UTC,
+// with milliseconds, and always the same length. Text in this form sorts
+// in time order, so SQL can compare and index it. The SQL expression
+// strftime('%Y-%m-%dT%H:%M:%fZ', 'now') writes the same form.
+const TimeLayout = "2006-01-02T15:04:05.000Z"
 
-// Connect opens a pgx pool and pings it. A service that cannot reach its
-// database must not start. Queries are traced into logger at debug level.
+// busyTimeout is the longest wait for the write lock. SQLite lets one
+// connection write at a time. A writer that waits longer gets an error.
+const busyTimeout = 5 * time.Second
+
+// maxOpenConns caps the connections of one process. Readers do not block
+// each other in WAL mode, so a few connections serve many requests.
+const maxOpenConns = 10
+
+// Open opens the SQLite file at path and pings it. It creates the file and
+// its directory when they do not exist. Only the owner can open a new
+// directory (mode 0700), because the file holds all data. A service that
+// cannot open its database must not start.
 //
-// Each connection gets statement_timeout = defaultStatementTimeout. To
-// change it, add statement_timeout to the URL (for example
-// ?statement_timeout=30s). The value 0 disables the limit.
-func Connect(ctx context.Context, url string, logger *slog.Logger) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(url)
+// Each connection uses these settings:
+//   - journal_mode=WAL: readers do not wait for the writer.
+//   - foreign_keys=on: SQLite enforces REFERENCES and ON DELETE CASCADE
+//     only with this setting.
+//   - busy_timeout=5s: a writer waits for the write lock.
+//   - synchronous=NORMAL: a commit does not wait for fsync. A power loss
+//     can lose the last commits, but the file stays consistent.
+//   - _txlock=immediate: each transaction takes the write lock at BEGIN,
+//     so two transactions cannot deadlock on a lock upgrade.
+func Open(ctx context.Context, path string) (*sql.DB, error) {
+	// The driver cuts the DSN at the first "?".
+	if path == "" || strings.Contains(path, "?") {
+		return nil, errors.New("the database path must not be empty or contain \"?\"")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("creating the database directory: %w", err)
+	}
+	params := url.Values{}
+	params.Add("_txlock", "immediate")
+	params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
+	params.Add("_pragma", "journal_mode(WAL)")
+	params.Add("_pragma", "foreign_keys(1)")
+	params.Add("_pragma", "synchronous(NORMAL)")
+	db, err := sql.Open("sqlite", path+"?"+params.Encode())
 	if err != nil {
-		return nil, fmt.Errorf("parsing database url: %w", err)
+		return nil, fmt.Errorf("opening database: %w", err)
 	}
-	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
-		cfg.ConnConfig.RuntimeParams["statement_timeout"] = defaultStatementTimeout
-	}
-	if logger.Enabled(ctx, slog.LevelDebug) {
-		cfg.ConnConfig.Tracer = &tracelog.TraceLog{
-			Logger:   queryLogger(logger),
-			LogLevel: tracelog.LogLevelTrace,
-		}
-	}
-
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("creating connection pool: %w", err)
-	}
+	db.SetMaxOpenConns(maxOpenConns)
 
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := pool.Ping(pingCtx); err != nil {
-		pool.Close()
+	if err := db.PingContext(pingCtx); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("pinging database: %w", err)
 	}
-
-	return pool, nil
+	return db, nil
 }
 
-// queryLogger adapts pgx tracelog to slog. The request context passes
-// through, so query logs carry request_id and user_id.
-func queryLogger(logger *slog.Logger) tracelog.LoggerFunc {
-	return func(ctx context.Context, _ tracelog.LogLevel, msg string, data map[string]any) {
-		attrs := make([]slog.Attr, 0, len(data))
-		for k, v := range data {
-			// Arguments and driver errors can contain private data.
-			if k == "args" || k == "err" {
-				continue
-			}
-			attrs = append(attrs, slog.Any(k, v))
-		}
-		logger.LogAttrs(ctx, slog.LevelDebug, "pgx: "+msg, attrs...)
+// WithTx runs fn in one transaction. It commits when fn returns nil and
+// rolls back otherwise. The transaction takes the write lock at its start
+// (see Open), so keep fn short, and never call a model or another network
+// service in it.
+func WithTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error {
+	return withTx(ctx, db, fn)
+}
+
+// txStarter starts a transaction. *sql.DB and *sql.Conn satisfy it.
+type txStarter interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+func withTx(ctx context.Context, db txStarter, fn func(tx *sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// Backup writes a consistent copy of db to a new file at path (VACUUM
+// INTO). The copy is a snapshot: writers do not wait for it, and it does
+// not see their later commits. Backup creates a missing directory and
+// fails when the file exists.
+func Backup(ctx context.Context, db *sql.DB, path string) error {
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("the backup file %s exists", path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("creating the backup directory: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
+		return fmt.Errorf("writing the backup: %w", err)
+	}
+	return nil
+}
+
+// FormatTime returns t as an SQL argument in TimeLayout. Never pass a
+// time.Time to a query: the driver writes it in another form, and the
+// comparisons with the stored text are then wrong.
+func FormatTime(t time.Time) string {
+	return t.UTC().Format(TimeLayout)
+}
+
+// ScanTime returns a Scan destination that reads a timestamp column in
+// TimeLayout into t.
+func ScanTime(t *time.Time) sql.Scanner {
+	return (*timeColumn)(t)
+}
+
+type timeColumn time.Time
+
+func (c *timeColumn) Scan(src any) error {
+	s, ok := src.(string)
+	if !ok {
+		return fmt.Errorf("timestamp column: got %T, want text", src)
+	}
+	t, err := time.Parse(TimeLayout, s)
+	if err != nil {
+		return fmt.Errorf("timestamp column: %w", err)
+	}
+	*c = timeColumn(t)
+	return nil
 }

@@ -139,7 +139,7 @@ func TestSessionDatabaseFailureReturnsServerError(t *testing.T) {
 	t.Parallel()
 	c := newClient(t)
 	c.register("bob@example.com", "Bob", "s3cret-pass")
-	c.pool.Close()
+	_ = c.db.Close()
 	for _, htmx := range []bool{false, true} {
 		rec := c.do(http.MethodGet, "/me", nil, htmx)
 		wantStatus(t, rec, http.StatusInternalServerError)

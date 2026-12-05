@@ -3,26 +3,31 @@
 <p align="center">
   <img alt="Go" src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?logo=go&logoColor=white">
   <img alt="net/http" src="https://img.shields.io/badge/net%2Fhttp-stdlib-00ADD8?logo=go&logoColor=white">
-  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white">
-  <img alt="pgx" src="https://img.shields.io/badge/pgx-v5-336791?logo=postgresql&logoColor=white">
+  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-pure%20Go-003B57?logo=sqlite&logoColor=white">
   <img alt="htmx" src="https://img.shields.io/badge/htmx-2-3366CC?logoColor=white">
   <img alt="just" src="https://img.shields.io/badge/just-tasks-DE5FE9?logo=just&logoColor=white">
 </p>
 
 Minimal, feature-based Go web service template. Stdlib `net/http`,
-PostgreSQL via [pgx](https://github.com/jackc/pgx), server-rendered HTML
-with [htmx](https://htmx.org) (vendored, no JS build), embedded SQL
-migrations, `log/slog`, and tests against a **real PostgreSQL** — no
-frameworks, no ORM, no DI container, no mocks.
+SQLite via [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) and
+`database/sql`, server-rendered HTML with [htmx](https://htmx.org)
+(vendored, no JS build), embedded SQL migrations, `log/slog`, and tests
+against a **real SQLite database** — no frameworks, no ORM, no DI
+container, no mocks.
 
-**One direct dependency: pgx.** Sessions, password hashing, CSRF
+**This branch is the SQLite variant.** It is for small personal projects
+on one VPS: one process, one database file, and no database server. The
+`main` branch has the PostgreSQL version.
+
+**One direct dependency: modernc.org/sqlite.** The driver is pure Go, so
+the build needs no C compiler (`CGO_ENABLED=0`). It pulls a few indirect
+modules, such as `modernc.org/libc`. Sessions, password hashing, CSRF
 protection, rate limits, Server-Sent Events, templates, and migrations
-come from the standard library. Background jobs run on
-[PgQue](https://pgque.dev), a queue in PostgreSQL that a migration
-installs as plain SQL; the worker calls it through pgx. Every model provider (Anthropic, Bedrock,
-Mistral, xAI, local servers, TypeSafe) calls its API with `net/http` and
-uses no SDK. `go.mod` pins the Go version, and the Dockerfile uses the
-same one.
+come from the standard library. Background jobs run on a small queue
+table in the same SQLite file, and the worker runs in the server process.
+Every model provider (Anthropic, Bedrock, Mistral, xAI, local servers,
+TypeSafe) calls its API with `net/http` and uses no SDK. `go.mod` pins
+the Go version, and the Dockerfile uses the same one.
 
 Built on two references:
 
@@ -34,6 +39,7 @@ Built on two references:
 - [Quickstart](#quickstart)
 - [Design principles](#design-principles)
 - [Architecture](#architecture)
+- [The database](#the-database)
 - [Build a feature](#build-a-feature)
 - [Work with models](#work-with-models)
 - [Background jobs](#background-jobs)
@@ -45,13 +51,24 @@ Built on two references:
 
 ```bash
 cp .env.example .env
-just compose                                # full stack in Docker, or:
-docker compose up postgres -d && just app   # the app on the host
-just worker                                 # the background jobs (another terminal)
-just adduser bob@example.com "Bob"          # prints a generated password, once
+just app                             # the server and the jobs in one process; the file is data/app.db
+just adduser bob@example.com "Bob"   # in another terminal; prints a generated password, once
 ```
 
-There is no register page: `just adduser` creates accounts. Log in at
+To run the app in Docker, use `just compose`. The database file then
+lives in the named volume `app_data` at `/data`, so create the account in
+the container:
+
+```bash
+just compose
+docker compose exec api /app adduser bob@example.com "Bob"
+```
+
+The image is distroless and runs as the nonroot user (uid 65532). An
+empty named volume gets this owner. A bind mount needs a host directory
+that uid 65532 can write.
+
+There is no register page: `adduser` creates accounts. Log in at
 <http://localhost:8080>. The `/me` dashboard has one card per example
 feature:
 
@@ -87,9 +104,9 @@ the code easy to read for a person and easy to change for a coding agent.
   swaps. Browser routes use only GET and POST, because an HTML form can
   send only these two methods.
 - **A real database in tests.** A mock of the database tests the mock.
-  Each test gets its own migrated PostgreSQL database in a few
-  milliseconds, so the tests check the real SQL, constraints, and
-  transactions.
+  Each test gets its own migrated SQLite file, so the tests check the
+  real SQL, constraints, and transactions. The tests need no server and
+  no Docker.
 - **Plain code over clever code.** Two similar handlers are better than
   one generic handler. There is no generic repository and no base struct.
   Each SQL query is written out next to the code that uses it. A reader
@@ -112,15 +129,16 @@ the code easy to read for a person and easy to change for a coding agent.
 ### Layout
 
 ```
-cmd/api/            main: config → pool → migrate → app.New → server; subcommands: migrate, adduser, worker
-migrations/         embedded SQL migrations, applied on startup (append-only, timestamp-named);
-                    one of them installs PgQue
+cmd/api/            main: config → database → migrate → app.New → server + worker;
+                    subcommands: migrate, adduser, backup
+migrations/         embedded SQL migrations, applied on startup (append-only;
+                    new files are timestamp-named)
 internal/
   platform/         shared infrastructure — features import it, it imports no feature
     config/         env-driven configuration
-    database/       pgx pool + embedded SQL migrator
+    database/       SQLite open + settings, transactions, backup, time helpers, migrator
     logging/        slog construction + context-carried log attributes
-    queue/          background jobs on PgQue: consumers, retries, schedules, one active worker
+    queue/          background jobs on a SQLite table: retries, dead letters, schedules
     llm/            provider-neutral core for text models; anthropic/ (Claude, Bedrock),
                     chatcompletions/ (Mistral, xAI, local servers); both on net/http
     systemone/      provider-neutral core for System One models; typesafe/ (net/http)
@@ -131,7 +149,7 @@ internal/
   note/             example feature: a list with keyset pages — the one to copy
   chat/             example LLM feature: ask a question, stream the answer
   triage/           example System One feature: route a support message
-  testdb/           per-test isolated databases, cloned from a migrated template
+  testdb/           a fresh, migrated SQLite file for each test
 ```
 
 ### A feature is a vertical slice
@@ -143,7 +161,7 @@ internal/note/
   note.go           types, sentinel errors, ValidationError
   service.go        business rules (ownership, validation, page size)
   repository.go     Repository interface — defined next to its consumer
-  postgres.go       Repo implementation, plain SQL
+  sqlite.go         Repo implementation, plain SQL
   http.go           Routes(mux, ...) + handlers
   templates/        pages + htmx fragments
   service_test.go   tests against a real database
@@ -154,8 +172,8 @@ Each file has one job:
 | File | Does | Never does |
 |---|---|---|
 | `http.go` | parses the form, calls the service, renders or redirects | business rules, SQL |
-| `service.go` | validates input, applies rules, picks the page size, owns prompts | sees `http.Request` or pgx types |
-| `postgres.go` | runs SQL, maps driver errors to the feature's sentinels | makes product decisions |
+| `service.go` | validates input, applies rules, picks the page size, owns prompts | sees `http.Request` or driver types |
+| `sqlite.go` | runs SQL, maps driver errors to the feature's sentinels | makes product decisions |
 
 A feature that grows gets more files (`http_share.go`), not subpackages.
 
@@ -167,7 +185,7 @@ request
   → root mux ─── /livez, /readyz, /static/          (no session, no CSRF)
   → PageHeaders → CrossOriginProtection → LoadIdentity
   → pages mux → <feature>.Routes
-      → http.go → service.go → repository.go ← postgres.go → PostgreSQL
+      → http.go → service.go → repository.go ← sqlite.go → the SQLite file
 ```
 
 The whole chain lives in one function, `app.New`
@@ -205,23 +223,83 @@ with only the methods that it calls. `app.New` passes B's service in. When
 a page needs the HTML of another feature, the browser loads it with htmx
 (`hx-get`). The `/me` dashboard shows its cards this way.
 
+## The database
+
+The app keeps all its data in one SQLite file at `DATABASE_PATH`.
+`database.Open`
+([`internal/platform/database/database.go`](internal/platform/database/database.go))
+creates the file and its directory. It sets these options on each
+connection:
+
+| Setting | Effect |
+|---|---|
+| `journal_mode=WAL` | Readers do not wait for the writer. |
+| `foreign_keys=on` | SQLite enforces `REFERENCES` and `ON DELETE CASCADE`. |
+| `busy_timeout=5s` | A writer waits up to 5 s for the write lock. Then it gets an error. |
+| `synchronous=NORMAL` | A commit does not wait for fsync. A power loss can lose the last commits, but the file stays consistent. |
+| `_txlock=immediate` | Each transaction takes the write lock at `BEGIN`, so two transactions cannot deadlock on a lock upgrade. |
+
+One process opens at most 10 connections. SQLite lets one connection
+write at a time, so keep each transaction short. Never call a model or
+another network service inside a transaction.
+
+The data follows these rules:
+
+- **Timestamps** are `TEXT` in `database.TimeLayout`
+  (`2006-01-02T15:04:05.000Z`: UTC, with milliseconds). Text in this form
+  sorts in time order, so SQL can compare and index it. SQL writes the
+  current time with `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`.
+- **Times in Go.** Pass a time to a query with `database.FormatTime(t)`,
+  and read one with `database.ScanTime(&t)`. Never pass a `time.Time` to
+  a query: the driver writes it in another form, and the comparisons with
+  the stored text are then wrong.
+- **Ids** are `TEXT` UUIDv7 values. The repository makes them with
+  `uuid.NewV7()` from the standard library.
+- **Tables** are `STRICT`, so SQLite rejects a value of the wrong type.
+- **Migrations.** The embedded files in `migrations/` run at startup in
+  lexical order, each file in one transaction. The immediate transaction
+  serializes two processes that migrate at the same time. Never edit an
+  applied file. `just makemigration <name>` creates a new file with a
+  timestamp prefix.
+
+### Back up the database
+
+`just backup <file>` (`api backup <file>` in production) writes a
+consistent copy of the database with `VACUUM INTO`. The app can run and
+write at the same time. The command fails when the file exists. Never
+copy the live file with `cp`: the copy can miss the commits in the WAL
+file, or catch a write in the middle.
+
+In Docker, write the copy into the volume, then copy it out:
+
+```bash
+docker compose exec api /app backup /data/backup.db
+docker compose cp api:/data/backup.db .
+```
+
 ## Build a feature
 
 This walkthrough adds a `toy` feature. The full checklist is in
 [`.agents/rules/core.md`](.agents/rules/core.md).
 
 1. **Schema.** Run `just makemigration create_toys` and write the SQL.
-   Use `uuidv7()` keys, `timestamptz`, `text` with a `CHECK` instead of an
-   enum, and an index on the owner plus the list order. Migrations are
-   append-only: to change a table, add a new file.
+   Use a `STRICT` table, `TEXT` ids, `TEXT` timestamps with the default
+   `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`, `TEXT` with a `CHECK`
+   instead of an enum, and an index on the owner plus the list order.
+   Migrations are append-only: to change a table, add a new file.
 2. **Copy.** Copy `internal/note/` to `internal/toy/` and rename the
    types.
 3. **Rules.** Put the validation and the decisions in `service.go`. Each
    method takes `ctx`, then the owner id, then the resource id. Return the
    feature's `ValidationError` for bad input.
-4. **SQL.** Write the queries in `postgres.go` with `pgx.NamedArgs`. Each
+4. **SQL.** Write the queries in `sqlite.go` with `@name` placeholders
+   and `sql.Named(...)`. The repository makes each new id with
+   `uuid.NewV7()` and passes each time with `database.FormatTime`. Each
    list query has a `LIMIT`. Ownership is a `WHERE ... AND user_id =
    @user_id` condition, so a foreign row looks the same as a missing row.
+   The repository translates `sql.ErrNoRows` and a unique violation
+   (`*sqlite.Error` with the code `SQLITE_CONSTRAINT_UNIQUE`) into the
+   sentinels of the feature.
 5. **Routes.** Register the routes in `http.go`. Every authenticated route
    gets the guard and the error adapter:
 
@@ -237,7 +315,7 @@ This walkthrough adds a `toy` feature. The full checklist is in
 6. **Wiring.** Add two lines to `app.New`:
 
    ```go
-   toys := toy.NewService(toy.NewRepo(pool))
+   toys := toy.NewService(toy.NewRepo(db))
    toy.Routes(pages, logger, toys)
    ```
 
@@ -249,7 +327,7 @@ This walkthrough adds a `toy` feature. The full checklist is in
 9. **Check.** Run `just ci`.
 
 A feature that stores nothing (like `chat` or `triage`) skips the schema
-and has no `repository.go` or `postgres.go`.
+and has no `repository.go` or `sqlite.go`.
 
 ## Work with models
 
@@ -346,7 +424,8 @@ the guards that a model feature needs:
 - **Rate limit.** Each model endpoint has its own `web.RateLimiter` in
   `app.New`: chat allows 5 questions at once, then 1 every 10 seconds.
 - **No transactions.** Never call a model inside a database transaction.
-  Call the model first, then write the result.
+  A transaction holds the write lock of the whole file, so every other
+  writer waits. Call the model first, then write the result.
 - **No hidden retries.** The adapters do not retry. A rate limit or an
   overloaded server returns an error at once. When a call must succeed
   later, run it in a [background job](#background-jobs): the queue
@@ -388,81 +467,46 @@ step-by-step list is "Add a Provider" in
 
 ## Background jobs
 
-Background jobs run on [PgQue](https://pgque.dev)
-([source](https://github.com/NikolayS/pgque)), a message queue in
-PostgreSQL. PgQue is plain SQL and PL/pgSQL: a migration installs it, and
-it needs no extension, no broker, and no extra Go module.
-[`internal/platform/queue`](internal/platform/queue) calls its SQL API
-with pgx. The same binary runs the HTTP server and the worker:
+Background jobs run on a small queue in the same SQLite file: the table
+`queue_messages` ([`migrations/0004_create_queue.sql`](migrations/0004_create_queue.sql)).
+[`internal/platform/queue`](internal/platform/queue) sends, runs, and
+retries the messages. The worker runs in the server process: `serve` in
+[`cmd/api/main.go`](cmd/api/main.go) starts it next to the HTTP server.
+There is no worker process, no broker, and no extra Go module.
 
-```bash
-just worker                                                      # the worker on the host
-docker compose up --build --scale worker=3 api worker postgres   # one active worker, two that wait
-```
+### How a message moves through the queue
 
-### How a message moves through PgQue
-
-PgQue keeps a log of messages, not a table of job rows. A producer adds a
-message to a queue. A consumer is a named cursor on the queue. A tick
-marks a position in the log, and the messages between two ticks are one
-batch. The consumer reads a batch, handles each message, and finishes the
-batch. Then its cursor moves past the batch.
+A row of `queue_messages` is one message. The column `run_at` is the time
+at which the message is due.
 
 ```
-         send               tick             next_batch               ack
-producer ─────► queue log ─────► batch ────────────► consumer ─────► the cursor moves on
-                    ▲                                    │
-                    │ due after the backoff              │ handler error
-                    └──── retry queue ◄─── finish ◄──────┤
-                                                         │ no retries left, or queue.Permanent
-                                                         └──► dead letter queue (kept 7 days)
+          Send                   claim               handler
+producer ─────► queue_messages ─────────► worker ──────────────► done: the row is deleted
+                      ▲                     │
+                      │ run_at + backoff    │ handler error
+                      └─────────────────────┤
+                                            │ no retries left, or queue.Permanent
+                                            └──► dead letter: dead_at + last_error (kept 7 days)
 ```
 
-1. **Send.** `queue.Send` calls `pgque.send` in the transaction of the
-   write. A schedule slot sends a message in the same way.
-2. **Tick.** The active worker calls `pgque.ticker()` every second.
-   PgQue makes a tick when a queue has new messages and its tick lag (3 s
-   by default) has passed, or when 500 messages wait.
-3. **Batch.** After a tick, each consumer opens its next batch
-   (`pgque.next_batch`) and reads all its messages.
-4. **Handle.** The worker calls the handler of each message type, in
-   order. The context of a handler ends at the timeout of its type.
-5. **Finish.** One transaction stores the results. A failed message goes
-   to the retry queue (`pgque.event_retry_raw`) or to the dead letter
-   queue (`pgque.event_dead`). One statement stores all failures and reads
-   the batch only once, so a large batch also finishes quickly. Then
-   `pgque.ack` closes the batch. A rollback leaves the batch open, so the
-   next call delivers the whole batch again.
-6. **Maintain.** Every 10 seconds, the active worker moves the due
-   retries back to their queues, runs the table rotation of PgQue, and
-   deletes the dead letters that are older than 7 days. The maintenance
-   runs in its own goroutine on the pool, so a slow pass does not delay
-   the ticks.
-
-PgQue does not update or delete a message row. Each queue writes into
-three tables, and PgQue empties the oldest table with `TRUNCATE` when all
-consumers are past it (every 2 hours by default). The queue tables collect
-no dead rows, so they need no autovacuum tuning.
-
-### Create a queue
-
-Each feature has its own queue with the name of the feature. A migration
-creates the queue and subscribes the consumer of the worker. Subscribe the
-consumer before the first message: a new consumer does not see the older
-messages.
-
-```sql
--- migrations/20261026215435_create_auth_queue.sql
-SELECT pgque.create_queue('auth');
-SELECT pgque.subscribe('auth', 'worker');
--- Optional: the retry limit (default 5) and a shorter tick lag (default 3 s).
--- SELECT pgque.set_queue_config('auth', 'max_retries', '10');
--- SELECT pgque.set_queue_config('auth', 'ticker_max_lag', '500 milliseconds');
-```
-
-`Run` and `RunDue` stop with an error when a consumer has no
-subscription. A check that fails for another reason, for example during a
-database restart, retries every 5 seconds.
+1. **Send.** `queue.Send` inserts a row in the transaction of the write.
+   The message is due at once. A schedule slot inserts a row in the same
+   way.
+2. **Claim.** The worker asks for due messages each second. It takes the
+   due message with the oldest `run_at`. One statement moves `run_at`
+   forward by a lease and counts the run, so the message is not due while
+   it runs. The lease is the longest handler timeout plus 1 minute.
+3. **Handle.** The worker calls the handler of the message type. The
+   context of the handler ends at the timeout of its type. The messages
+   run one after another, in `run_at` order.
+4. **Store.** A done message is deleted. A failed message gets a new
+   `run_at` after a backoff, and `last_error` keeps the error text. A
+   message with no retries left becomes a dead letter: the row keeps
+   `dead_at` and `last_error`.
+5. **Crash.** A crash leaves the claimed row in the table. The message
+   becomes due again when its lease ends.
+6. **Maintain.** Each minute, the worker deletes the dead letters that
+   are older than 7 days.
 
 ### Send a message
 
@@ -470,201 +514,160 @@ A feature sends a message in the repository method that writes its rows,
 in the same transaction. The message then exists only when the rows exist:
 
 ```go
-// internal/toy/postgres.go
-err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+// internal/toy/sqlite.go
+err := database.WithTx(ctx, r.db, func(tx *sql.Tx) error {
 	// ... INSERT INTO toys ...
-	_, err := queue.Send(ctx, tx, "toy", "toy.send_receipt", receipt{ToyID: toy.ID}) // ids, never secrets
+	_, err := queue.Send(ctx, tx, "toy.send_receipt", receipt{ToyID: id}) // ids, never secrets
 	return err
 })
 ```
 
-PgQue 0.2 has no delayed delivery: a message goes out after the next
-tick.
+`queue.Send(ctx, db, type, payload)` encodes the payload as JSON and
+returns the id of the message. A message type has the form
+`<feature>.<action>`, with 1 to 100 characters: `a-z`, `0-9`, `_`, and
+`.`. A message has no delay: it is due at once.
 
 ### Handle a message
 
-A feature registers its consumer and its handlers in `jobs.go`, as it
+A feature registers its handlers and its schedules in `jobs.go`, as it
 registers its routes in `http.go`. The session cleanup is the example
 ([`internal/auth/jobs.go`](internal/auth/jobs.go)):
 
 ```go
+const deleteExpiredType = "auth.delete_expired_sessions"
+
 func Jobs(w *queue.Worker, svc *Service) {
-	c := w.Consumer("auth", "worker")
-	c.Handle("auth.delete_expired_sessions", time.Minute, handleDeleteExpired(svc))
-	w.Schedule("auth", "auth.delete_expired_sessions", time.Hour, 0) // every hour, on the hour (UTC)
+	w.Handle(deleteExpiredType, time.Minute, handleDeleteExpired(svc))
+	w.Schedule(deleteExpiredType, time.Hour, 0) // every hour, on the hour (UTC)
 }
 ```
 
 `app.NewWorker` ([`internal/app/worker.go`](internal/app/worker.go)) calls
 the `Jobs` function of each feature. It is the wiring point of the jobs, as
-`app.New` is the wiring point of the routes.
+`app.New` is the wiring point of the routes. `cmd/api` runs the worker
+with `w.Run(ctx)`. Tests call `w.RunDue(ctx)`: it runs one pass without a
+wait.
 
 ### Retries, schedules, and shutdown
 
-- **Retries.** A handler error sends the message to the retry queue
-  after a backoff: 15 s, 30 s, 1 min, and so on, up to 1 hour, plus up to
-  25 % random jitter. After the retry limit of the queue (`max_retries`,
-  default 5), the message goes to the dead letter queue with the error
-  text as its reason. `queue.Permanent(err)` sends it there at once, for
-  example for a bad payload. A panic and a timeout count as errors.
-- **One failure, one retry.** A failure retries only its own message. The
-  other messages of the batch are done.
-- **A batch that never finishes.** PgQue counts a retry only when the
-  worker sends the message to the retry queue. A handler that crashes the
-  process (for example, out of memory) or hangs without its context
-  leaves the batch open, and the batch comes back without a retry. So the worker counts
-  these runs in `queue_batch_runs`. After 3 runs that did not finish, it
-  skips the handlers and sends each message of the batch to the retry
-  queue (ERROR log `batch did not finish in earlier runs`). A message that
-  crashes each batch therefore reaches the dead letter queue in the end,
-  and the queue does not stop.
-- **A type without a handler** also retries and then goes to the dead
-  letter queue. A consumer must handle every message type of its queue.
-- **Schedules.** `Schedule(queue, type, every, offset)` sends one message
-  in each slot, in UTC. `every = 24h` and `offset = 3h` send it daily at
-  03:00 UTC. The row of the type in `job_schedules` keeps the last slot,
-  so each slot goes out once, also when another worker becomes active. A
-  slot that no worker saw does not run later. A failed slot retries with
-  the backoff (about 8 minutes in total with 5 retries), so with a short
-  interval it can run after the next slot. PgQue has no scheduler, so
-  `job_schedules` and `queue_batch_runs` are the only tables of the
-  template queue code.
-- **Shutdown.** On SIGTERM, the worker stops opening batches and gives the
-  running handlers 10 s. Then it cancels their contexts. A batch with a
-  stopped handler stays open and comes back to the next active worker as
-  a whole. The stopped run does not count as a retry or as a run that did
-  not finish, so a deploy cannot send a message to the dead letter queue.
-  A failure before the stop in the same batch runs again too. The compose
-  `stop_grace_period` of the worker is 15 s for this reason.
+- **Retries.** A handler error runs the message again after a backoff:
+  15 s, 30 s, 1 min, and so on, up to 1 hour, plus up to 25 % random
+  jitter. After 5 retries, the message becomes a dead letter with the
+  error text in `last_error`. `queue.Permanent(err)` makes it a dead
+  letter at once, for example for a bad payload. A panic and a timeout
+  count as errors.
+- **A message that never finishes.** Each claim counts a run, also a run
+  that a crash stopped (for example, out of memory). A message that did
+  not finish in 6 runs becomes a dead letter, and its handler does not
+  run again. So a message that crashes the process cannot stop the queue.
+- **A type without a handler** also retries and then becomes a dead
+  letter. Register a handler for each type that the code sends.
+- **Schedules.** `Schedule(type, every, offset)` sends one message in
+  each slot, in UTC. `every = 24h` and `offset = 3h` send it daily at
+  03:00 UTC. A weekly slot starts on Monday. The payload is
+  `{"slot": "<RFC 3339>"}`. The row of the type in `queue_schedules`
+  keeps the last slot, and an upsert sends each slot once, also after a
+  restart. The worker sends the current slot when it starts. It does not
+  send the slots that it missed while the process did not run. A failed
+  slot retries with the backoff (about 8 minutes in total with 5
+  retries), so with a short interval it can run after the next slot.
+- **Shutdown.** On SIGTERM, the worker takes no new message and gives the
+  running handler 10 s. Then it ends the context of the handler. The
+  stopped message returns to the queue at once, and the stopped run does
+  not count, so a deploy cannot make a dead letter. The compose
+  `stop_grace_period` of the `api` service is 15 s for this reason.
 
-To run a dead letter again, replay it. It goes back to its queue as a new
-message:
+### One process, one file
 
-```sql
-SELECT dl_id, dl_reason, ev_type, ev_data FROM pgque.dlq_inspect('auth');
-SELECT pgque.dlq_replay(42);                 -- one dead letter
-SELECT * FROM pgque.dlq_replay_all('auth');  -- all dead letters of the queue
-```
+The queue is simple because the app is one process with one file. Keep
+these points in mind:
 
-### Many replicas, one database
-
-PgQue gives a batch to a consumer, not to a process: two processes that
-read the same consumer get the same batch. So only one worker is active:
-
-- Each worker tries to take a session advisory lock. The worker with the
-  lock is active: it runs the ticker, the maintenance, the schedules, and
-  the consumers. Each consumer runs in its own goroutine, one batch at a
-  time. Only the ticker uses the lock connection, so each tick also checks
-  the lock.
-- The other workers wait and try again every 5 seconds. When the active
-  worker stops or its database session ends, the lock is free, and a
-  waiting worker takes over.
-- An active worker that loses its lock connection stops its handlers at
-  once. Their batches stay open for the next active worker.
-
-Keep these points in mind:
-
-- **Delivery is at least once.** A crash or a stop in the middle of a
-  batch delivers the whole batch again, also the messages that were done.
-  Write each handler so that a second run is safe.
-- **More replicas give failover, not throughput.** The messages of one
-  consumer run one after another in one process. To spread the load, give
-  a feature its own queue. PgQue has cooperative consumers for parallel
-  work on one queue, but they are experimental in PgQue 0.2, and the
-  template does not use them.
-- **Connections.** The active worker keeps one pool connection for the
-  lock. Each process has its own pool (the pgx default is the larger of 4
-  and the number of CPUs; set `pool_max_conns` in `DATABASE_URL` to change
-  it). Keep the sum over all API and worker replicas below
-  `max_connections` of PostgreSQL.
+- **Delivery is at least once.** A crash during a run delivers the
+  message again after its lease. Write each handler so that a second run
+  is safe: check the state first, use an upsert, or send the message id
+  as the idempotency key to an external service. An id never comes
+  back for a new message (`AUTOINCREMENT`).
+- **One message at a time.** The worker runs the messages one after
+  another, so a slow handler delays the rest of the queue.
+- **One writer at a time.** The worker writes to the same file as the
+  HTTP handlers. Keep the transactions of a handler short. A handler that
+  calls a model makes the call first and then writes the result.
+- **One replica.** Run one process only. SQLite is one file on one host,
+  and the rate limits count in the memory of the process.
 - **Payloads and logs.** Store ids in a payload, not secrets or private
-  text. The worker logs the queue, the consumer, the message id, the type,
-  the retry count, and the error, never the payload. The dead letter queue
-  stores the error text, so keep private text out of the handler errors.
-- **One ticker.** The active worker drives PgQue. Do not also start the
-  pg_cron jobs of PgQue (`pgque.start()`).
+  text. The worker logs the message id, the type, the retry count, and
+  the error, never the payload. `last_error` stores the error text, so
+  keep private text out of the handler errors.
 
 ### Operate the queue
 
-The worker has no metrics endpoint. PgQue has SQL functions for
-monitoring:
+The worker has no metrics endpoint. Read the queue with the `sqlite3` CLI
+on the database file. The two read queries also work on a backup. The
+`UPDATE` must run on the live file. In the CLI, run `.timeout 5000`
+first, so that the `UPDATE` waits for the write lock.
 
 ```sql
--- The queues: the time since the last tick and the new messages.
-SELECT queue_name, ticker_lag, ev_new, last_tick_id FROM pgque.get_queue_info();
+-- The due messages.
+SELECT count(*) FROM queue_messages
+WHERE dead_at IS NULL AND run_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
 
--- The consumers: the age of the finished position and the waiting messages.
-SELECT queue_name, consumer_name, lag, last_seen, pending_events FROM pgque.get_consumer_info();
+-- The dead letters and their errors.
+SELECT id, type, runs, last_error, dead_at FROM queue_messages
+WHERE dead_at IS NOT NULL ORDER BY id;
 
--- The last dead letters of a queue and their reasons.
-SELECT dl_time, ev_type, dl_reason FROM pgque.dlq_inspect('auth', 50);
+-- Run one dead letter again (here the message with the id 42).
+UPDATE queue_messages
+SET dead_at = NULL, runs = 0, last_error = NULL, run_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE id = 42;
 ```
 
 Set alerts on these signals:
 
-- **A consumer falls behind.** Its `lag` grows, for example over 5
-  minutes. This alert finds a stopped worker and a worker that cannot keep
-  up. An idle queue ticks less often (down to once per minute), so allow
-  for that.
-- **A message went to the dead letter queue.** The worker logs `message
-  failed; it goes to the dead letter queue` at ERROR. The maintenance
-  deletes a dead letter after 7 days, so the alert must come before that.
-- **The worker lost its lock.** The ERROR record `worker lost the worker
-  lock` means that the database session of the active worker ended.
+- **A message became a dead letter.** The worker logs `message failed;
+  it goes to the dead letter queue` at ERROR. The maintenance deletes a
+  dead letter after 7 days, so the alert must come before that.
+- **The queue falls behind.** The count of due messages grows.
+- **A query of the worker failed.** The worker logs `running the due
+  messages` at ERROR and tries again after 5 seconds.
 
 Know these limits before you depend on the queue:
 
 - **A handler must return when its context ends.** Go cannot stop a
   goroutine from the outside. A handler that ignores its context blocks
-  its consumer until the process exits. At shutdown, the worker logs `a
+  the worker until the process exits. At shutdown, the worker logs `a
   handler ignored the end of its context` at ERROR.
-- **Latency.** A message usually starts 1 to 4 seconds after the commit:
-  the tick lag of its queue plus the tick period. Set a shorter
-  `ticker_max_lag` on a queue for a shorter wait. A retry starts up to 10
-  seconds after its backoff.
-- **A batch stays in memory.** The worker reads a whole batch at once,
-  and a burst between two ticks makes a large batch. Keep payloads small.
-- **Not included:** priorities, delayed messages, unique messages, a
-  cancel operation, LISTEN/NOTIFY wakeups, and an admin page. Add one only
+- **Latency.** An idle worker starts a message within about 1 second
+  after the commit. A busy worker first runs the messages that are due
+  earlier.
+- **Not included:** priorities, delayed messages, unique messages,
+  parallel handlers, a cancel operation, and an admin page. Add one only
   when a feature needs it.
-
-### Roles and upgrades
-
-The install migration creates three roles: `pgque_reader`,
-`pgque_writer`, and `pgque_admin`. A role belongs to the server, not to
-one database, so the role that runs the migrations needs `CREATEROLE`, or
-an administrator creates the three roles first. The app and the worker use
-the role that owns the migrations, so they can call every PgQue function.
-With separate roles, the API needs `pgque_writer`, and the worker needs
-`pgque_admin`: the ticker and the maintenance are admin functions.
-
-To upgrade PgQue, add a migration with the `sql/pgque.sql` file of the
-new release. The file upgrades an install in place. Record the version and
-the checksum in [`docs/third-party.md`](docs/third-party.md).
 
 ## Testing
 
 ```bash
-just test                        # starts postgres-test, runs go test -race ./...
+just test                        # go test -race -count=1 -shuffle=on ./...
 just test -run TestNotes         # extra arguments go to go test
 just ci                          # lint, types, complexity, tests, vulncheck
 ```
 
-`just test` starts a PostgreSQL container for tests on port 5433. It keeps
-its data in memory (tmpfs). Set `POSTGRES_TEST_PORT` when that port is
-busy. The race detector is always on.
+The tests need no Docker and no database server. The race detector is
+always on, and the tests run in a random order. A failed run prints its
+seed: `just test -shuffle=<seed>` runs that order again.
 
 ### A database per test
 
 ```go
-pool := testdb.New(t) // a private, migrated database; dropped after the test
+db := testdb.New(t) // a fresh, migrated SQLite file in t.TempDir()
 ```
 
-`testdb.New` clones a migrated template database. A clone takes a few
-milliseconds, so every test gets its own database and can run with
-`t.Parallel()`. Tests commit freely: there is no shared state and no
-rollback trick. The template name includes a hash of the migrations, so a
-new migration rebuilds the template automatically.
+`testdb.New` creates a database file in the temporary directory of the
+test and applies the migrations. It opens the file with `database.Open`,
+so the tests get the production settings, for example the foreign keys
+and the busy timeout. Each test owns its file, so it can commit freely
+and run with `t.Parallel()`. There is no shared state and no rollback
+trick. `testdb.NewAt(t, path)` takes the path of the file, for a test
+that opens the file a second time (for example through `cmd/api`).
 
 ### What to test where
 
@@ -672,11 +675,11 @@ new migration rebuilds the template automatically.
 |---|---|---|
 | User flows | `internal/app/<feature>_test.go` | status codes, redirects, and HTML through the full `app.New` handler, on the htmx path and the no-JS path |
 | Security invariants | `internal/app/security_test.go`, `auth_test.go` | headers, CSRF, body cap, unified 404, cookie flags, login rate limit |
-| Business rules + SQL | `internal/<feature>/service_test.go` | validation, ownership, pages — against a real database |
+| Business rules + SQL | `internal/<feature>/service_test.go` | validation, ownership, pages — against a real SQLite file |
 | Model features | `internal/chat`, `internal/triage` | prompt, caps, and decisions with a stub provider, no database |
 | Provider adapters | `internal/platform/llm/anthropic`, `llm/chatcompletions`, `systemone/typesafe` | request mapping, response parsing, errors without the key — against `httptest.Server` |
-| Job queue | `internal/platform/queue`, `internal/app/worker_test.go` | send, retries, dead letters, schedules, maintenance, shutdown, one active worker — against PgQue in a real database |
-| Platform | `internal/platform/*`, `cmd/api` | migrator, middleware, config, SSE, startup |
+| Job queue | `internal/platform/queue`, `internal/app/worker_test.go` | send, retries, dead letters, crashes, schedules, maintenance, shutdown — against a real SQLite file |
+| Platform | `internal/platform/*`, `cmd/api` | database settings, migrator, middleware, config, SSE, startup, backup |
 
 A flow test reads like a user session. The test client in
 [`client_test.go`](internal/app/client_test.go) keeps the session cookie
@@ -716,10 +719,10 @@ stops the startup on a bad value.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `ENVIRONMENT` | `production` | `development`, `staging`, or `production`. Unset means production: `DATABASE_URL` is required, the cookie is `Secure`, and HSTS is on. The `just` host recipes default to `development`. |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. `debug` also logs every SQL query. |
+| `ENVIRONMENT` | `production` | `development`, `staging`, or `production`. Unset means production: `DATABASE_PATH` is required, the cookie is `Secure`, and HSTS is on. The `just` host recipes default to `development`. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
 | `HOST` / `PORT` | `localhost` / `8080` | The bind address. The Docker image sets `HOST=0.0.0.0`. |
-| `DATABASE_URL` | – (development: local) | Each connection gets `statement_timeout=5s`; add `?statement_timeout=…` to change it. |
+| `DATABASE_PATH` | – (development: `data/app.db`) | The path of the SQLite file. The app creates the file and its directory. The path must not contain `?`. The Docker image sets `/data/app.db`. Keep the file on a local disk. |
 | `CLIENT_IP_HEADER` | – | The header in which a trusted proxy sends the client address (`X-Forwarded-For`). The rate limits use its last address. Leave it empty without a proxy. |
 | `DEBUG_ADDR` | – | A loopback `host:port` for pprof and expvar (`localhost:6060`). Never expose it. |
 | `LLM_MODEL` | `fake/echo` | The default text model as `provider/model`. |
@@ -736,10 +739,10 @@ stops the startup on a bad value.
 
 ```bash
 just app / compose / build / fmt / lint / types / complexity / test / ci
-just worker                           # run the background jobs on the host
 just migrate                          # apply migrations (startup does this too)
 just makemigration create_toys_table  # new migration file (timestamp-named)
 just adduser bob@example.com "Bob"    # create an account, prints the password
+just backup backup.db                 # a consistent copy of the database, also while the app runs
 just theme "#2563eb"                  # new accent color in style.css and the favicon
 just vulncheck                        # govulncheck
 ```
@@ -747,7 +750,7 @@ just vulncheck                        # govulncheck
 `just ci` runs lint (`go vet`, `go fix -diff`, staticcheck, errcheck,
 exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
 gofmt), types, cognitive complexity (gocognit, at most 10), race tests
-against PostgreSQL in a random order (`-shuffle=on`), and govulncheck.
+on SQLite files in a random order (`-shuffle=on`), and govulncheck.
 `.agents/rules/core.md` "Development Checks" explains each analyzer.
 The repository has no CI/CD pipeline, so
 run `just ci` before each commit. `tools.mod` pins the tool versions
@@ -766,12 +769,12 @@ ideas; the rules hold the details.
 | [`core.md`](.agents/rules/core.md) | package layout, dependency direction, services, model providers, errors, logging |
 | [`http.md`](.agents/rules/http.md) | middleware chain, handlers, htmx fragments and redirects, SSE, templates, auth |
 | [`style.md`](.agents/rules/style.md) | the look of the pages: colors, accent, theme, type, shapes, spacing, the CSS classes, htmx and the look |
-| [`database.md`](.agents/rules/database.md) | repositories, SQL, keyset pages, transactions, timeouts, migrations |
+| [`database.md`](.agents/rules/database.md) | repositories, SQL, times and ids, keyset pages, transactions, concurrency, the queue tables, backups, migrations |
 | [`testing.md`](.agents/rules/testing.md) | a real database per test, what to test where, the checks |
 | [`security.md`](.agents/rules/security.md) | sessions, passwords, CSRF, headers, rate limits, the production checklist |
 
-Third-party code (pgx, PgQue, htmx, the Inter font, the vendored skills) is listed
-in [`docs/third-party.md`](docs/third-party.md).
+Third-party code (the SQLite driver, htmx, the Inter font, the vendored
+skills) is listed in [`docs/third-party.md`](docs/third-party.md).
 
 ## Working with AI agents
 
@@ -804,14 +807,21 @@ grep -rl 'github.com/kczpl/yet-another-go-boilerplate' --include='*.go' . \
 ## Before production
 
 The template deliberately has no public registration, password reset, or
-generic unit of work. Point the orchestrator at `/livez` (liveness, no
-database) and `/readyz` (readiness, a database ping). Run the worker as a
-separate deployment (`api worker`) with a stop grace period of at least
-15 s, and set the alerts from [Operate the queue](#operate-the-queue).
-The PgQue migration creates three database roles, so the role that runs
-the migrations needs `CREATEROLE` (see [Roles and
-upgrades](#roles-and-upgrades)).
+generic unit of work. This branch runs as one process on one host:
+
+- **One process on one VPS.** Run one replica only, behind a TLS proxy.
+  Set `CLIENT_IP_HEADER` for that proxy. The login, chat, and triage rate
+  limits count in the memory of the process.
+- **A local disk.** Keep the database file on a local disk, not on a
+  network share: SQLite needs working file locks.
+- **Backups.** Make backups with `api backup <file>` (see [Back up the
+  database](#back-up-the-database)), and copy them to another machine.
+- **Shutdown.** Give the process a stop grace period of at least 15 s, so
+  a running job can finish. The compose file sets it.
+- **Probes.** Point a health check at `/livez` (liveness, no database)
+  and `/readyz` (readiness, a database ping).
+- **Alerts.** Set the alerts from [Operate the queue](#operate-the-queue).
+
 Before a public deployment, work through "Not Included — Add Before
 Production" in [`.agents/rules/security.md`](.agents/rules/security.md):
-TLS, limits for many replicas, a model budget, metrics, backups, and
-database roles.
+TLS, a model budget, metrics, and backups.

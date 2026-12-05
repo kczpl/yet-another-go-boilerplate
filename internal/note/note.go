@@ -3,7 +3,7 @@
 //
 // The file layout is fixed. This file keeps the types and the errors.
 // service.go keeps the business rules. repository.go defines the storage
-// interface. postgres.go holds the SQL. http.go registers the routes and
+// interface. sqlite.go holds the SQL. http.go registers the routes and
 // the handlers. templates/ keeps the HTML.
 package note
 
@@ -25,11 +25,11 @@ func (e ValidationError) Error() string { return string(e) }
 
 // Note is one row in the notes table.
 type Note struct {
-	ID        string    `db:"id"`
-	UserID    string    `db:"user_id"`
-	Text      string    `db:"text"`
-	CreatedAt time.Time `db:"created_at"`
-	UpdatedAt time.Time `db:"updated_at"`
+	ID        string
+	UserID    string
+	Text      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Cursor is a position in a list of notes, newest first. A page that

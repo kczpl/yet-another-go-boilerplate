@@ -6,7 +6,7 @@ import (
 )
 
 // Repository is the storage interface of the package. Define it here, next
-// to its consumer (Service). postgres.go implements it.
+// to its consumer (Service). sqlite.go implements it.
 type Repository interface {
 	// Insert stores a session for userID that expires ttl after the
 	// current database time. In the same transaction it deletes the

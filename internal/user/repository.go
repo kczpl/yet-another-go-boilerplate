@@ -3,7 +3,7 @@ package user
 import "context"
 
 // Repository is the storage interface of the feature. Define it here, next
-// to its consumer (Service). postgres.go implements it.
+// to its consumer (Service). sqlite.go implements it.
 type Repository interface {
 	// Insert returns ErrEmailTaken if the email is already registered.
 	Insert(ctx context.Context, email, name, passwordHash string) (User, error)

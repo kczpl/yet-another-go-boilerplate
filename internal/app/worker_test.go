@@ -4,8 +4,6 @@ import (
 	"io"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
@@ -13,27 +11,22 @@ import (
 )
 
 // TestWorkerDeletesExpiredSessions runs the worker as cmd/api wires it.
-// The hourly schedule sends the session cleanup to the auth queue, the
-// consumer of the migration handles it, and the cleanup keeps the live
-// session.
+// The hourly schedule sends the session cleanup, the auth handler runs
+// it, and the cleanup keeps the live session.
 func TestWorkerDeletesExpiredSessions(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	_, err := pool.Exec(t.Context(), `
-		WITH u AS (
-			INSERT INTO users (email, name, password_hash)
-			VALUES ('worker@example.com', 'Worker Test', 'x')
-			RETURNING id
-		)
-		INSERT INTO sessions (token_hash, user_id, expires_at)
-		SELECT 'expired', id, now() - interval '1 hour' FROM u
-		UNION ALL
-		SELECT 'live', id, now() + interval '1 hour' FROM u`)
+	db := testdb.New(t)
+	_, err := db.ExecContext(t.Context(), `
+		INSERT INTO users (id, email, name, password_hash)
+		VALUES ('0193a4b8-0000-7000-8000-000000000001', 'worker@example.com', 'Worker Test', 'x');
+		INSERT INTO sessions (token_hash, user_id, expires_at) VALUES
+			('expired', '0193a4b8-0000-7000-8000-000000000001', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')),
+			('live', '0193a4b8-0000-7000-8000-000000000001', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 hour'));`)
 	if err != nil {
 		t.Fatalf("seeding sessions: %v", err)
 	}
 	cfg := config.Load(func(string) string { return "" })
-	w := app.NewWorker(logging.New(io.Discard, cfg.LogLevel, logging.JSON), cfg, pool)
+	w := app.NewWorker(logging.New(io.Discard, cfg.LogLevel, logging.JSON), cfg, db)
 
 	handled, err := w.RunDue(t.Context())
 	if err != nil {
@@ -42,17 +35,16 @@ func TestWorkerDeletesExpiredSessions(t *testing.T) {
 	if handled != 1 {
 		t.Fatalf("RunDue handled %d messages, want the one cleanup", handled)
 	}
-	var dead int
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM pgque.dead_letter").Scan(&dead); err != nil || dead != 0 {
-		t.Fatalf("dead letters = %d, %v; want 0", dead, err)
+	var left int
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM queue_messages").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("messages left = %d, %v; want 0: a done message is deleted, and no dead letter stays", left, err)
 	}
-	rows, _ := pool.Query(t.Context(), "SELECT token_hash FROM sessions")
-	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var token string
+	if err := db.QueryRowContext(t.Context(), "SELECT group_concat(token_hash) FROM sessions").Scan(&token); err != nil {
 		t.Fatalf("reading sessions: %v", err)
 	}
-	if len(left) != 1 || left[0] != "live" {
-		t.Errorf("sessions left = %v, want [live]", left)
+	if token != "live" {
+		t.Errorf("sessions left = %q, want live", token)
 	}
 	// The slot of this hour is spent.
 	if handled, err := w.RunDue(t.Context()); err != nil || handled != 0 {

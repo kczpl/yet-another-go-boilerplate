@@ -23,8 +23,8 @@ purpose.
 - The database stores only the SHA-256 hash of a token. Never store or
   log a raw token. A database leak must not let an attacker hijack a
   session.
-- SQL enforces expiry (`expires_at > now()` in the session query,
-  `internal/auth/postgres.go`). Do not check expiry in Go alone.
+- SQL enforces expiry (`expires_at > strftime(...)` in the session query,
+  `internal/auth/sqlite.go`). Do not check expiry in Go alone.
 - The cookie flags are fixed. Outside development the cookie is
   `__Host-session_id` with `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`,
   and no `Domain`. The browser then refuses the cookie over plain HTTP and
@@ -66,14 +66,13 @@ purpose.
 ## Input and Output
 
 - Bind external values as SQL parameters. Feature repositories use
-  `pgx.NamedArgs`; small fixed queries in platform and testdb may use `$1`.
-  Constant SQL fragments, such as a column list, may be concatenated.
-  Never interpolate user input into SQL. Testdb quotes generated database
-  names and names read from the database catalog with `pgx.Identifier`.
+  `@name` with `sql.Named`; small fixed queries in platform and in tests
+  may use `?`. Constant SQL fragments, such as a column list, may be
+  concatenated. Never interpolate user input into SQL.
 - Every handler that reads form fields calls `r.ParseForm()` first and
   returns `web.BadRequest` on failure. This is where the body cap surfaces
   for form input. Handlers that use only the path need not parse a form.
-- Reject invalid UTF-8 and NUL in text sent to PostgreSQL.
+- Reject invalid UTF-8 and NUL in text sent to the database.
 - Validate and cap all user input in the service layer (lengths, allowed
   values). Database `CHECK` constraints are the backstop, not the first
   line of defense.
@@ -120,8 +119,7 @@ purpose.
   `X-Forwarded-For`). The limiter uses the last address in that header,
   which the proxy adds. Do not set it without a proxy: the client then
   sends the header and chooses its own key.
-- The state is in process memory. Each replica counts on its own, and a
-  restart clears the counters. The table holds at most 100,000 keys. When
+- The state is in process memory. A restart clears the counters. The table holds at most 100,000 keys. When
   it is full, new clients get 429 until idle keys expire (fail closed).
 - There is no limit per account. Such a limit lets any person lock out any
   account. Add one only with a plan for that risk.
@@ -191,11 +189,19 @@ purpose.
   URL.
 - A job payload holds ids and small values, never a key, a password, a
   token, a prompt, or private text. The worker never logs a payload. The
-  log and the reason of a dead letter (`pgque.dead_letter`) get the error
-  of a failed run, so keep private text out of job errors.
-- PgQue roles are global: `pgque_reader` can read the batches of every
-  consumer. Do not grant the PgQue roles to an application that you do not
-  trust.
+  log and the `last_error` of a dead letter (`queue_messages`) get the
+  error of a failed run, so keep private text out of job errors.
+
+## The Database File
+
+- The SQLite file holds all data: the password hashes, the session
+  hashes, and the notes. Only the user of the app may read it.
+  `database.Open` creates a missing directory with the mode `0700`. The
+  Docker image runs as the nonroot user (uid 65532), which owns `/data`
+  with the mode `0700`. Run the app as its own user on the host too.
+- `api backup` writes a full copy. Protect each backup like the file.
+- Keep the file on a local disk. A network share can break the file
+  locks of SQLite and the file with them.
 
 ## Not Included — Add Before Production
 
@@ -205,33 +211,30 @@ them before you expose the app publicly:
 - **TLS termination** at a proxy or a load balancer. The app sends HSTS
   and a `Secure` cookie outside development, so it works only over HTTPS.
   Set `CLIENT_IP_HEADER` for that proxy.
-- **Limits for many replicas.** The login limit is per process. With many
-  replicas, or for limits per account, move the counters to a shared store
-  (PostgreSQL or the proxy).
+- **Limits for more than one process.** The login limit is per process.
+  The template runs one process. For limits per account, or across a
+  restart, move the counters to a shared store (the database or the
+  proxy).
 - **Limits on other endpoints.** Only `POST /login`, `POST /chat`, and
   `POST /triage` have a limit in the app. Add a general request limit at
   the proxy.
 - **A model budget per user.** The chat and triage limits are per IP and
-  per replica. Before production, add a quota per account (calls or
+  per process. Before production, add a quota per account (calls or
   tokens per day), and set a spend limit at each provider. Set
   `LLM_MODEL` and `SYSTEMONE_MODEL` to real models, or remove
   `internal/chat` and `internal/triage`.
-- **A worker deployment.** Run `api worker` as its own deployment with a
-  stop grace period of at least 15 s. One worker is active; a second
-  replica takes over when it stops. Without a worker, PgQue makes no
-  ticks, the messages wait, and the expired sessions stay in the table.
+- **A stop grace period.** The worker runs in the process of the server.
+  Give the process at least 15 s to stop (`stop_grace_period` in
+  `docker-compose.yml`, `TimeoutStopSec` in a systemd unit), so a running
+  job can finish.
 - **Metrics and tracing.** The app has structured logs, probes, and a
   loopback pprof/expvar listener. Add metrics and tracing as the
   deployment needs them. Alert on the `message failed; it goes to the
-  dead letter queue` log record (ERROR) or on new rows in
-  `pgque.dead_letter`. Also alert when the `lag` of a consumer
-  (`pgque.get_consumer_info()`) grows: no worker is active, or it cannot
-  keep up. README "Operate the queue" has the queries.
-- **Backups, secret management, and monitoring of the database.**
-- **Separate database roles.** The app and the worker apply migrations
-  at startup, so their database role needs DDL rights. The PgQue
-  migration also creates the roles `pgque_reader`, `pgque_writer`, and
-  `pgque_admin`, so that role needs `CREATEROLE`, or an administrator
-  creates the three roles first. To run the app with a role without DDL
-  rights, move the migrations to a separate deploy step. Then grant
-  `pgque_writer` to the API role and `pgque_admin` to the worker role.
+  dead letter queue` log record (ERROR) or on new dead letters in
+  `queue_messages`. Also alert when the count of due messages grows: the
+  worker cannot keep up. README "Operate the queue" has the queries.
+- **Scheduled backups.** Run `api backup` from cron or a systemd timer,
+  move each copy off the host, and test a restore (see database.md
+  "Backups").
+- **Secret management and monitoring of the disk.** SQLite stops writing
+  when the disk is full.

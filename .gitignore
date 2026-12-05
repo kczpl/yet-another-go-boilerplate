@@ -1,6 +1,9 @@
 # Secrets
 .env
 
+# The SQLite database of development (app.db, app.db-wal, app.db-shm)
+/data/
+
 # Binaries and build output
 /app
 /bin/

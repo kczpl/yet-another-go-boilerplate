@@ -17,7 +17,7 @@ func TestProbes(t *testing.T) {
 
 	// Without the database, the process is alive but not ready. A restart
 	// does not repair the database, so livez stays 200.
-	c.pool.Close()
+	_ = c.db.Close()
 	rec := c.get("/readyz")
 	wantStatus(t, rec, http.StatusServiceUnavailable)
 	wantContains(t, rec, "database unreachable")

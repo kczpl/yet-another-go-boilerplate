@@ -2,38 +2,46 @@ package note
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"uuid"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 )
 
-// Repo implements Repository against PostgreSQL. All SQL of the feature
-// lives in this file.
+// Repo implements Repository against SQLite. All SQL of the feature lives
+// in this file.
 type Repo struct {
-	db *pgxpool.Pool
+	db *sql.DB
 }
 
 var _ Repository = (*Repo)(nil)
 
 // NewRepo returns a Repo that runs its queries on db.
-func NewRepo(db *pgxpool.Pool) *Repo {
+func NewRepo(db *sql.DB) *Repo {
 	return &Repo{db: db}
 }
 
 const noteColumns = "id, user_id, text, created_at, updated_at"
 
+// scanNote reads one row of noteColumns. *sql.Row and *sql.Rows both
+// have Scan.
+func scanNote(row interface{ Scan(dest ...any) error }) (Note, error) {
+	var n Note
+	err := row.Scan(&n.ID, &n.UserID, &n.Text,
+		database.ScanTime(&n.CreatedAt), database.ScanTime(&n.UpdatedAt))
+	return n, err
+}
+
 // Insert implements Repository.
 func (r *Repo) Insert(ctx context.Context, userID, text string) (Note, error) {
-	rows, _ := r.db.Query(ctx, `
-		INSERT INTO notes (user_id, text)
-		VALUES (@user_id, @text)
+	n, err := scanNote(r.db.QueryRowContext(ctx, `
+		INSERT INTO notes (id, user_id, text)
+		VALUES (@id, @user_id, @text)
 		RETURNING `+noteColumns,
-		pgx.NamedArgs{
-			"user_id": userID,
-			"text":    text,
-		})
-	n, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Note])
+		sql.Named("id", uuid.NewV7().String()),
+		sql.Named("user_id", userID),
+		sql.Named("text", text)))
 	if err != nil {
 		return Note{}, fmt.Errorf("inserting note: %w", err)
 	}
@@ -45,30 +53,42 @@ func (r *Repo) Insert(ctx context.Context, userID, text string) (Note, error) {
 // the (user_id, created_at DESC, id DESC) index. The first page has no
 // cursor, so it uses a separate query.
 func (r *Repo) ListByUser(ctx context.Context, userID string, after Cursor, limit int) ([]Note, error) {
-	var rows pgx.Rows
+	var rows *sql.Rows
+	var err error
 	if after.IsZero() {
-		rows, _ = r.db.Query(ctx,
+		rows, err = r.db.QueryContext(ctx,
 			"SELECT "+noteColumns+` FROM notes
 			WHERE user_id = @user_id
 			ORDER BY created_at DESC, id DESC
 			LIMIT @limit`,
-			pgx.NamedArgs{"user_id": userID, "limit": limit})
+			sql.Named("user_id", userID),
+			sql.Named("limit", limit))
 	} else {
-		rows, _ = r.db.Query(ctx,
+		rows, err = r.db.QueryContext(ctx,
 			"SELECT "+noteColumns+` FROM notes
 			WHERE user_id = @user_id
 			  AND (created_at, id) < (@after_created_at, @after_id)
 			ORDER BY created_at DESC, id DESC
 			LIMIT @limit`,
-			pgx.NamedArgs{
-				"user_id":          userID,
-				"after_created_at": after.CreatedAt,
-				"after_id":         after.ID,
-				"limit":            limit,
-			})
+			sql.Named("user_id", userID),
+			sql.Named("after_created_at", database.FormatTime(after.CreatedAt)),
+			sql.Named("after_id", after.ID),
+			sql.Named("limit", limit))
 	}
-	notes, err := pgx.CollectRows(rows, pgx.RowToStructByName[Note])
 	if err != nil {
+		return nil, fmt.Errorf("listing notes: %w", err)
+	}
+	defer rows.Close()
+
+	notes := make([]Note, 0, limit)
+	for rows.Next() {
+		n, err := scanNote(rows)
+		if err != nil {
+			return nil, fmt.Errorf("reading notes: %w", err)
+		}
+		notes = append(notes, n)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing notes: %w", err)
 	}
 	return notes, nil
@@ -78,13 +98,18 @@ func (r *Repo) ListByUser(ctx context.Context, userID string, after Cursor, limi
 func (r *Repo) Delete(ctx context.Context, userID, id string) error {
 	// The owner scope makes a foreign id delete zero rows, the same as an
 	// unknown id.
-	tag, err := r.db.Exec(ctx,
+	res, err := r.db.ExecContext(ctx,
 		"DELETE FROM notes WHERE id = @id AND user_id = @user_id",
-		pgx.NamedArgs{"id": id, "user_id": userID})
+		sql.Named("id", id),
+		sql.Named("user_id", userID))
 	if err != nil {
 		return fmt.Errorf("deleting note: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("deleting note: %w", err)
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil

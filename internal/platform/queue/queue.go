@@ -1,83 +1,75 @@
-// Package queue runs background jobs on PgQue (https://pgque.dev), a
-// message queue in PostgreSQL. A migration installs PgQue as plain SQL
-// (migrations/*_install_pgque.sql). The package calls the SQL API of
-// PgQue with pgx and adds no Go module.
+// Package queue runs background jobs on a table in SQLite
+// (queue_messages, migrations/0004_create_queue.sql). The worker runs in
+// the process of the HTTP server: cmd/api starts it next to the server.
 //
-// A producer sends a message to a queue with Send, in the transaction
-// that writes its rows. A consumer is a named cursor on a queue. A
-// migration creates each queue and subscribes each consumer. The worker
-// process (api worker) drives the PgQue ticker and the PgQue maintenance,
-// receives the batches of each consumer, and runs the handler of each
-// message type.
+// A producer adds a message with Send, in the transaction that writes its
+// rows. The worker takes the due messages one at a time, in the order of
+// their run time, and runs the handler of each message type.
 //
-// A failed message returns to the queue after a backoff (the PgQue retry
-// queue). After the retry limit of its queue, the message goes to the
-// dead letter queue (pgque.dead_letter). A schedule sends a message once
-// in each interval.
+// A failed message runs again after a backoff. After maxRetries failed
+// retries, the message becomes a dead letter: the row keeps dead_at and
+// the last error for 7 days. A schedule sends a message once in each
+// interval.
 //
-// Many worker processes can share one database. One worker is active: it
-// holds a session advisory lock. The other workers wait and take over
-// when the active worker stops.
-//
-// Delivery is at least once: a crash or a stop in the middle of a batch
-// delivers the whole batch again. Write each handler so that a second run
-// is safe.
+// Delivery is at least once: a crash during a run delivers the message
+// again after its lease. Write each handler so that a second run is safe.
 package queue
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const (
-	// maxNameLength caps a queue name, a consumer name, and a message
-	// type. PgQue allows queue names of up to 57 bytes.
-	maxNameLength = 57
-	// maxErrorBytes caps the error text that the dead letter queue stores.
+	// maxNameLength caps a message type. The CHECK of queue_messages.type
+	// has the same limit.
+	maxNameLength = 100
+	// maxErrorBytes caps the error text that a dead letter stores.
 	maxErrorBytes = 2000
+	// maxRetries is the number of retries after the first run. The next
+	// failure makes the message a dead letter.
+	maxRetries = 5
 )
 
-// DB runs one query. *pgxpool.Pool, *pgxpool.Conn, and pgx.Tx satisfy it,
-// so a feature can send a message in the transaction that writes its
-// rows. The message then exists only when the transaction commits.
+// DB runs one statement. *sql.DB, *sql.Conn, and *sql.Tx satisfy it, so a
+// feature can send a message in the transaction that writes its rows. The
+// message then exists only when the transaction commits.
 type DB interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// Message is one message of a batch.
+// Message is one message of the queue.
 type Message struct {
 	ID   int64
 	Type string
 	// Payload is the JSON object that Send stored.
 	Payload json.RawMessage
-	// Retries counts the earlier deliveries that failed. The first
-	// delivery has 0.
+	// Retries counts the earlier runs that failed or did not finish. The
+	// first run has 0.
 	Retries int
-	// CreatedAt is the time of the first send.
+	// CreatedAt is the time of the send.
 	CreatedAt time.Time
 }
 
 // Handler handles one message. A nil error marks the message done. Any
-// other error sends the message back to the queue after a backoff, until
-// the retry limit of the queue sends it to the dead letter queue. Wrap an
-// error with Permanent to send the message to the dead letter queue at
-// once. The handler must return when ctx ends.
+// other error runs the message again after a backoff, until the retry
+// limit makes it a dead letter. Wrap an error with Permanent to make the
+// message a dead letter at once. The handler must return when ctx ends.
 type Handler func(ctx context.Context, msg Message) error
 
-// Send adds a message of type typ to queue and returns its id. It encodes
-// payload as JSON. A nil payload, also a typed nil, means {}. Store ids
-// in the payload, not secrets or private text.
+// Send adds a message of type typ and returns its id. It encodes payload
+// as JSON. A nil payload, also a typed nil, means {}. Store ids in the
+// payload, not secrets or private text.
 //
-// PgQue delivers the message after the next tick that follows the commit:
-// usually within a few seconds.
-func Send(ctx context.Context, db DB, queue, typ string, payload any) (int64, error) {
+// The worker asks for due messages each second, so the message usually
+// runs within a second after the commit.
+func Send(ctx context.Context, db DB, typ string, payload any) (int64, error) {
 	if !validName(typ) {
 		return 0, fmt.Errorf("queue: invalid message type %q", typ)
 	}
@@ -90,17 +82,16 @@ func Send(ctx context.Context, db DB, queue, typ string, payload any) (int64, er
 	if string(data) == "null" {
 		data = []byte("{}")
 	}
-	id, err := send(ctx, db, queue, typ, data)
+	id, err := send(ctx, db, typ, data)
 	if err != nil {
-		return 0, fmt.Errorf("sending %s to %s: %w", typ, queue, err)
+		return 0, fmt.Errorf("sending %s: %w", typ, err)
 	}
 	return id, nil
 }
 
 // Permanent marks err as final: the worker does not retry the message
-// and sends it to the dead letter queue at once. Use it for a failure
-// that a retry cannot fix, for example a bad payload. Permanent(nil)
-// returns nil.
+// and makes it a dead letter at once. Use it for a failure that a retry
+// cannot fix, for example a bad payload. Permanent(nil) returns nil.
 func Permanent(err error) error {
 	if err == nil {
 		return nil
@@ -120,7 +111,7 @@ func isPermanent(err error) bool {
 	return errors.As(err, &p)
 }
 
-// validName accepts 1 to 57 characters: a-z, 0-9, "_", and ".".
+// validName accepts 1 to 100 characters: a-z, 0-9, "_", and ".".
 func validName(name string) bool {
 	if name == "" || len(name) > maxNameLength {
 		return false

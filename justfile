@@ -14,19 +14,16 @@ forbidden_log_keys := "password,password_hash,token,session_id,cookie,authorizat
 default:
   @just --list
 
-# Start the API, the worker, and PostgreSQL.
+# Start the app in Docker. The SQLite file lives in the app_data volume.
 compose:
-  docker compose up --build api worker postgres
+  docker compose up --build api
 
-# Run the API on the host. Start PostgreSQL first. The host recipes use
+# Run the app on the host: the HTTP server and the background worker in
+# one process. The SQLite file is data/app.db. The host recipes use
 # ENVIRONMENT=development when .env and the shell do not set it, because
 # the app defaults to production.
 app:
   ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api
-
-# Run the background worker on the host. Start PostgreSQL first.
-worker:
-  ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api worker
 
 # Build the production binary.
 build:
@@ -62,7 +59,7 @@ lint:
   go mod verify
   @unformatted="$(gofmt -l .)"; if [ -n "$unformatted" ]; then echo "gofmt needed:"; echo "$unformatted"; exit 1; fi
 
-# Compile all packages and tests without a database.
+# Compile all packages and tests without running them.
 types:
   go test -race -run '^$' ./...
 
@@ -70,11 +67,11 @@ types:
 complexity:
   {{tool}} gocognit -test=false -over 10 cmd internal migrations
 
-# Run the tests against PostgreSQL. Always run them without the result cache.
-# The tests run in a random order, so a test cannot depend on another test.
+# Run the tests. Each test gets its own SQLite file, so the tests need no
+# server and no Docker. Always run them without the result cache. The
+# tests run in a random order, so a test cannot depend on another test.
 # A failed run prints its seed: just test -shuffle=<seed> runs that order again.
 test *flags:
-  docker compose up -d --wait postgres-test
   go test -race -count=1 -shuffle=on ./... "$@"
 
 # Run all the checks. The repository has no CI/CD pipeline, so run this
@@ -88,6 +85,11 @@ migrate:
 # Create an account and print its generated password.
 adduser email name:
   ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api adduser "$1" "$2"
+
+# Write a consistent copy of the database to a new file. The app can run
+# at the same time.
+backup file:
+  ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api backup "$1"
 
 # Create a migration file. Use a name such as create_toys_table.
 makemigration name:

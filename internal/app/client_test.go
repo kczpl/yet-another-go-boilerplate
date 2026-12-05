@@ -1,14 +1,13 @@
 package app_test
 
 import (
+	"database/sql"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
@@ -26,14 +25,14 @@ const sessionCookie = "__Host-session_id"
 type client struct {
 	t       *testing.T
 	handler http.Handler
-	pool    *pgxpool.Pool
+	db      *sql.DB
 	users   *user.Service
 	cookie  *http.Cookie
 }
 
 // newClient builds the handler with the production configuration: an
 // unset ENVIRONMENT means production. The tests then cover the secure
-// cookie and HSTS. The pool of the test replaces DATABASE_URL.
+// cookie and HSTS. The database of the test replaces DATABASE_PATH.
 func newClient(t *testing.T) *client {
 	t.Helper()
 	return newClientWithModels(t, app.Models{})
@@ -44,7 +43,7 @@ func newClient(t *testing.T) *client {
 // model name ("fake/echo" or "fake/uniform") unchanged.
 func newClientWithModels(t *testing.T, stubs app.Models) *client {
 	t.Helper()
-	pool := testdb.New(t)
+	db := testdb.New(t)
 	cfg := config.Load(func(string) string { return "" })
 	models, err := app.NewModels(cfg)
 	if err != nil {
@@ -59,9 +58,9 @@ func newClientWithModels(t *testing.T, stubs app.Models) *client {
 	logger := logging.New(io.Discard, cfg.LogLevel, logging.JSON)
 	return &client{
 		t:       t,
-		pool:    pool,
-		handler: app.New(logger, cfg, pool, models),
-		users:   user.NewService(user.NewRepo(pool)),
+		db:      db,
+		handler: app.New(logger, cfg, db, models),
+		users:   user.NewService(user.NewRepo(db)),
 	}
 }
 

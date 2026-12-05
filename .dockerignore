@@ -2,6 +2,7 @@
 .env
 .agents
 bin
+data
 *.md
 docker-compose.yml
 Dockerfile

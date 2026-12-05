@@ -10,11 +10,11 @@ Style and structure rules for this codebase. The vendored `go` skill
 rules take precedence where the skill differs: retain `internal/`,
 feature-local HTTP code, repository interfaces, and stdlib-first tests.
 Do not add Afero, go-cmp, or another dependency solely because the skill
-suggests it. The application has one direct dependency: pgx. The model
+suggests it. The application has one direct dependency: the SQLite
+driver `modernc.org/sqlite` (pure Go, see database.md). The model
 providers call their APIs with `net/http` and use no SDK (see Model
-Providers). The job queue (`internal/platform/queue`) calls the SQL API
-of PgQue with pgx; PgQue itself is a vendored SQL migration, not a Go
-module. Do not add a PgQue client module. The files in
+Providers). The job queue (`internal/platform/queue`) is a table in the
+same SQLite file; do not add a queue module. The files in
 `.agents/rules/` are the single source of truth for conventions.
 `AGENTS.md` and `README.md` point to them and do not repeat them. Change
 a convention here, not there.
@@ -22,10 +22,10 @@ a convention here, not there.
 ## Package Layout: Features, Not Layers
 
 ```
-cmd/api/            main + run() + serve(); subcommands migrate, adduser,
-                    worker; debug listener; no business logic
-migrations/         embedded SQL, append-only; new files are timestamp-prefixed;
-                    *_install_pgque.sql is vendored PgQue
+cmd/api/            main + run() + serve(); serve also runs the worker;
+                    subcommands migrate, adduser, backup; debug listener;
+                    no business logic
+migrations/         embedded SQL, append-only; new files are timestamp-prefixed
 internal/platform/  shared infrastructure: config, database, logging, web,
                     queue, llm, systemone; one subpackage per provider API
                     (llm/anthropic, llm/chatcompletions, systemone/typesafe)
@@ -38,27 +38,27 @@ internal/user/      feature slice (also owns login and the /me dashboard)
 internal/note/      feature slice — copy this one for a new feature
 internal/chat/      feature slice without storage — the LLM + SSE example
 internal/triage/    feature slice without storage — the System One example
-internal/testdb/    test databases
+internal/testdb/    a migrated SQLite file per test
 ```
 
 - A new feature = a new package `internal/<name>`. Copy `internal/note/` and
   adapt. Keep the file split: `<name>.go` (types + errors), `service.go`,
-  `repository.go` (interface), `postgres.go` (implementation), `http.go`
+  `repository.go` (interface), `sqlite.go` (implementation), `http.go`
   (routes + handlers), `templates/`, `service_test.go`. A feature with
   background jobs adds `jobs.go` (see Background Jobs). A feature that
   stores nothing (`internal/chat`, `internal/triage`) omits
-  `repository.go` and `postgres.go`; its package doc says why.
+  `repository.go` and `sqlite.go`; its package doc says why.
 - Layers live as **files inside a feature package**, never as layer-named
   packages (`services/`, `repositories/`, `handlers/`, `models/` are banned).
 - Grow a feature with more files, not with subpackages. When a canonical
   file outgrows one topic, split it by resource and keep the canonical name
-  as the prefix: `http.go` → `http_share.go`, `postgres.go` →
-  `postgres_share.go`. These prefixes identify files within a feature;
+  as the prefix: `http.go` → `http_share.go`, `sqlite.go` →
+  `sqlite_share.go`. These prefixes identify files within a feature;
   they do not introduce layer packages.
 - Never create `utils/`, `helpers/`, `common/`, or `pkg/`.
-- Background work and scheduled work run in the worker: the `worker`
-  subcommand of `cmd/api` (see Background Jobs). Do not add a cron binary
-  for a schedule. A second binary for another purpose is a new
+- Background work and scheduled work run in the worker. `serve` in
+  `cmd/api` starts it in the process of the HTTP server (see Background
+  Jobs). Do not add a cron binary for a schedule. A second binary for another purpose is a new
   `cmd/<name>/` that reuses `internal/*` and wires itself the same way
   `cmd/api` does.
 - `internal/platform/` holds only application-agnostic infrastructure. It
@@ -79,13 +79,13 @@ internal/testdb/    test databases
    `internal/app/<name>_test.go` (user-visible flows, see testing.md).
 6. To show the feature on the `/me` dashboard, add an `hx-get`
    placeholder to `internal/user/templates/me.html` (see http.md).
-7. If the feature has background jobs, add a migration that creates its
-   queue and subscribes `worker`, add `jobs.go`, and call
-   `<name>.Jobs(w, svc)` in `app.NewWorker` (see Background Jobs).
+7. If the feature has background jobs, add `jobs.go` and call
+   `<name>.Jobs(w, svc)` in `app.NewWorker` (see Background Jobs). The
+   queue needs no migration.
 8. `just ci` must pass.
 
 A feature that stores nothing skips step 1 and omits `repository.go` and
-`postgres.go`. Copy `internal/chat` (LLM) or `internal/triage` (System
+`sqlite.go`. Copy `internal/chat` (LLM) or `internal/triage` (System
 One) when the feature calls a model. Such a feature also needs:
 
 - The provider and the model reference in its constructor:
@@ -115,7 +115,8 @@ the service:
   must succeed together, put them in one repository method (see
   database.md). A service never opens a transaction.
 - Return feature types and sentinels (`ErrNotFound`). A service never
-  takes `http.Request` or `http.ResponseWriter` and never sees pgx types.
+  takes `http.Request` or `http.ResponseWriter` and never sees
+  `database/sql` or driver types.
   `auth.Service` is the documented exception (see http.md).
 - Keep a service method small and linear. When a rule grows, give it an
   unexported function in `service.go` and a table test in
@@ -125,8 +126,8 @@ the service:
 
 - Among application packages, features may import `auth` and `platform`.
   Features never import each other. `auth` may import only `platform`.
-  `app` wires these packages. Standard library and pgx imports follow the
-  dependency policy above. An import cycle means the boundary is wrong.
+  `app` wires these packages. Standard library and driver imports follow
+  the dependency policy above. An import cycle means the boundary is wrong.
 - UI composition between features happens in the browser (htmx `hx-get`
   embed — see http.md), never through Go imports.
 - When feature A needs feature B's **logic**, A declares a small
@@ -142,7 +143,7 @@ the service:
   func NewService(repo Repository, users UserDirectory) *Service { ... }
 
   // internal/app/app.go — user.Service satisfies it implicitly.
-  orders := order.NewService(order.NewRepo(pool), users)
+  orders := order.NewService(order.NewRepo(db), users)
   ```
 
   Keep the interface minimal: only the methods A calls. Frequent calls
@@ -152,28 +153,28 @@ the service:
 
 ## Dependency Injection
 
-- Explicit constructor injection only: `NewRepo(pool)`, `NewService(repo)`,
-  `app.New(logger, cfg, pool, models)`. Adding a dependency means adding a
+- Explicit constructor injection only: `NewRepo(db)`, `NewService(repo)`,
+  `app.New(logger, cfg, db, models)`. Adding a dependency means adding a
   parameter — the compiler then finds every wiring point.
 - No DI frameworks, no package-level mutable state, no `init()`.
   Package-level values are limited to error sentinels, embedded files, and
   parsed templates that callers never modify. Tests may also keep compiled
   regular expressions. Do not use globals for application state.
-- Only `config.Load` reads the environment, through its `getenv` argument
-  (`testdb` is the test-side exception). Everything else receives `Config`
-  or the field it needs.
+- Only `config.Load` reads the environment, through its `getenv` argument.
+  Everything else receives `Config` or the field it needs.
 - An unset `ENVIRONMENT` means production, so a missing variable fails
-  closed: `DATABASE_URL` is then required, the cookie is Secure, and HSTS
-  is on. Only development gets local defaults. The `just` host recipes set
+  closed: `DATABASE_PATH` is then required, the cookie is Secure, and HSTS
+  is on. Only development gets local defaults (`data/app.db`). The Docker
+  image sets `DATABASE_PATH=/data/app.db`. The `just` host recipes set
   `ENVIRONMENT=development` when `.env` does not set it.
 - `Config.Validate` must reject hard misconfiguration (unknown
-  `ENVIRONMENT`, unknown `LOG_LEVEL`, missing `DATABASE_URL` outside
-  development, invalid `PORT`, a `DEBUG_ADDR` that is not loopback, an
+  `ENVIRONMENT`, unknown `LOG_LEVEL`, missing `DATABASE_PATH` outside
+  development, a `DATABASE_PATH` with `?`, invalid `PORT`, a `DEBUG_ADDR` that is not loopback, an
   `LLM_MODEL` or a `SYSTEMONE_MODEL` without the form `provider/model`). The
   service refuses to start. It never uses a silent fallback. Extend
   `Validate` when you add a config field with constraints.
 - Repository interfaces are defined in the feature (`repository.go`), next
-  to their consumer (`Service`), and implemented in `postgres.go`. Keep
+  to their consumer (`Service`), and implemented in `sqlite.go`. Keep
   `var _ Repository = (*Repo)(nil)` as the compile-time check.
 
 ## Model Providers
@@ -290,8 +291,7 @@ For another API:
    the request. A provider error must not contain the key or the request
    text.
 3. Add the key to `Config`, `config.Load`, `.env.example`, and the `api`
-   environment in `docker-compose.yml` (also the `worker` environment
-   when a job calls the model). Extend `Validate` when a field has
+   environment in `docker-compose.yml`. Extend `Validate` when a field has
    constraints. Bedrock uses a Bedrock API key and `BEDROCK_REGION`. A
    provider that needs the credential chain of its cloud (IAM roles,
    Vertex) needs the SDK of that cloud: that is a new dependency, so ask
@@ -309,109 +309,93 @@ dependency in `docs/third-party.md`.
 
 ## Background Jobs
 
-Background jobs run on PgQue (https://pgque.dev), a message queue in
-PostgreSQL. The migration `*_install_pgque.sql` installs PgQue 0.2.2 as
-plain SQL; it is vendored without changes (see `docs/third-party.md`).
-`internal/platform/queue` calls the SQL API of PgQue with pgx. The
-`worker` subcommand of `cmd/api` runs it. Use a job for work that must not
-block a request, for a call to another service that needs retries, and
-for scheduled work.
+Background jobs run on a small queue in the same SQLite file: the table
+`queue_messages` (`migrations/0004_create_queue.sql`).
+`internal/platform/queue` owns it. The worker runs in the process of the
+HTTP server: `serve` in `cmd/api` starts it and stops it with the server.
+Use a job for work that must not block a request, for a call to another
+service that needs retries, and for scheduled work.
 
-- **Queues.** Each feature with jobs has its own queue with the name of
-  the feature, and the worker reads it as the consumer `worker`. A
-  migration creates both: `SELECT pgque.create_queue('toy'); SELECT
-  pgque.subscribe('toy', 'worker');`. Subscribe before the first send: a
-  new consumer does not see older messages. `Run` and `RunDue` fail when a
-  consumer has no subscription. Set `max_retries` (default 5) or
-  `ticker_max_lag` (default 3 s) with `pgque.set_queue_config` in the
-  same migration when the defaults do not fit.
-- **Register.** A feature puts its consumer, its handlers, and its
-  schedules in `jobs.go`: `func Jobs(w *queue.Worker, svc *Service)`.
-  This is the same shape as `Routes`. Keep the queue name, the consumer
-  name, and each message type in constants there. `app.NewWorker`
-  (`internal/app/worker.go`) constructs the services and calls each
-  `Jobs`. It is the only wiring point of the jobs. The example is
-  `internal/auth/jobs.go`.
+- **Register.** A feature puts its handlers and its schedules in
+  `jobs.go`: `func Jobs(w *queue.Worker, svc *Service)`. This is the same
+  shape as `Routes`. Keep each message type in a constant there.
+  `app.NewWorker` (`internal/app/worker.go`) constructs the services and
+  calls each `Jobs`. It is the only wiring point of the jobs. The example
+  is `internal/auth/jobs.go`. The queue needs no migration for a new
+  feature.
 - **Types.** A message type has the form `<feature>.<action>`, for example
-  `auth.delete_expired_sessions`. It has 1 to 57 characters: `a-z`,
-  `0-9`, `_`, and `.`. A consumer gets every message of its queue, so it
-  must handle every type of the queue. A type without a handler retries
-  and then goes to the dead letter queue. To rename a type, add the new
-  type and keep the old handler until no old message waits.
+  `auth.delete_expired_sessions`. It has 1 to 100 characters: `a-z`,
+  `0-9`, `_`, and `.`. A type without a handler retries and then becomes
+  a dead letter. To rename a type, add the new type and keep the old
+  handler until no old message waits.
 - **Handlers.** A handler is a maker function that closes over the
   service and returns `queue.Handler`, like an HTTP handler. It decodes
   the payload, calls the service, and returns the error. The business
   rules stay in `service.go`. A handler does not log its error: the worker
   logs each result once.
-- **Idempotency.** Delivery is at least once. A crash, a deploy, or a lost
-  lock delivers the whole batch again, also its finished messages. Make a
-  second run safe: check the state first, use an upsert, or send the
-  message id as the idempotency key to an external service.
-- **Crashes.** PgQue counts a retry only when the worker sends the
-  message to the retry queue. A batch that comes back open after a crash
-  or a hang counts a run in `queue_batch_runs`. After 3 runs, the worker
-  skips the handlers and sends each message to the retry queue, so a
-  message that crashes the process reaches the dead letter queue in the
-  end. A graceful stop does not count.
-- **Errors.** An error sends the message to the retry queue after a
-  backoff: 15 s, doubled on each retry, up to 1 h, plus up to 25 %
-  jitter. After the `max_retries` of the queue, the message goes to the
-  dead letter queue (`pgque.dead_letter`). Wrap an error that a retry
-  cannot fix with `queue.Permanent` (a bad payload, a deleted row): the
-  message goes to the dead letter queue at once. A panic counts as an
-  error. The log and the dead letter reason get the error text, so keep
-  private text out of it.
+- **Order.** The worker asks for due messages each second. It runs them
+  one after another, in the order of their run time, so a slow handler
+  delays the rest of the queue.
+- **Idempotency.** Delivery is at least once. A crash during a run
+  delivers the message again. Make a second run safe: check the state
+  first, use an upsert, or send the message id as the idempotency key to
+  an external service. A message id never comes back after a delete.
+- **Crashes.** The worker claims a message: in one statement, it moves
+  `run_at` to the end of a lease (the longest handler timeout plus 1
+  minute) and counts the run. After a crash, the message becomes due again
+  when the lease ends, and the crashed run counts as a failed run. A
+  message that did not finish in 6 runs becomes a dead letter without a
+  handler run, so a message that crashes the process stops in the end.
+- **Errors.** An error runs the message again after a backoff: 15 s,
+  doubled on each retry, up to 1 h, plus up to 25 % jitter. After 5
+  retries, the message becomes a dead letter: the row keeps `dead_at` and
+  `last_error`. The worker deletes a dead letter after 7 days. Wrap an
+  error that a retry cannot fix with `queue.Permanent` (a bad payload, a
+  deleted row): the message becomes a dead letter at once. A panic counts
+  as an error. The log and the dead letter get the error text, so keep
+  private text out of it. A done message is deleted.
 - **Timeouts.** `Handle(type, timeout, h)` sets the deadline of each run.
-  The handler must return when ctx ends. The messages of one consumer run
-  one after another, so a slow handler delays the rest of its queue.
+  The handler must return when ctx ends.
 - **Payloads.** Store ids and small values, and read the rows in the
   handler. Never put a key, a password, a token, a prompt, or private
   text in a payload. The worker never logs a payload.
 - **Send.** Send in a repository method, in the transaction that writes
-  the rows: `queue.Send(ctx, tx, "toy", "toy.send_receipt", payload)` (see
-  database.md). A service has no pool, so a service never calls
-  `queue.Send` itself. PgQue 0.2 has no delayed delivery.
-- **Schedules.** `Schedule(queue, type, every, offset)` sends one message
-  for each slot, in UTC. `every = 24h` with `offset = 3h` runs daily at
-  03:00 UTC; a weekly slot starts on Monday. The `job_schedules` row of
-  the type keeps the last slot, so each slot goes out once, also after a
-  change of the active worker; a retry or a crash can run that message
-  again. A failed slot retries with the backoff, so with a short interval
-  it can run after the next slot. The worker does not send the slots that
-  it missed while no worker ran. Do not add a cron library, and do not start the pg_cron
-  jobs of PgQue (`pgque.start()`): the active worker is the ticker.
+  the rows: `queue.Send(ctx, tx, "toy.send_receipt", payload)` (see
+  database.md). A service has no database handle, so a service never
+  calls `queue.Send` itself. The queue has no delayed delivery.
+- **Schedules.** `Schedule(type, every, offset)` sends one message for
+  each slot, in UTC. `every = 24h` with `offset = 3h` runs daily at 03:00
+  UTC; a weekly slot starts on Monday. Register the handler of the type
+  first. The `queue_schedules` row of the type keeps the last slot, so
+  each slot goes out once, also after a restart; a retry or a crash can
+  run that message again. A failed slot retries with the backoff, so with
+  a short interval it can run after the next slot. The worker does not
+  send the slots that it missed while the process did not run. Do not add
+  a cron library.
 - **Models.** A job may call a model. The service sets the timeout of the
   call, and the call never runs inside a transaction (see Call a Model).
-  Add the key to the `worker` environment in `docker-compose.yml`.
-- **Replicas.** PgQue gives a batch to a consumer, not to a process, so
-  only one worker is active: the worker that holds the session advisory
-  lock. It runs the ticker on the lock connection (each tick also checks
-  the lock), the maintenance and the schedules on the pool, and one
-  goroutine for each consumer. The other workers wait and take over when
-  the lock is free. More replicas give failover, not throughput. To spread
-  the load, give a feature its own queue. Do not use the cooperative
-  consumers of PgQue: they are experimental in 0.2. Each process has its
-  own pool, and the active worker keeps one connection for the lock, so
-  keep the sum of the pools of all API and worker replicas below
-  `max_connections`.
-- **Shutdown.** SIGTERM stops new batches. The running handlers get 10 s;
-  then their contexts end. A batch with a stopped handler stays open and
-  comes back as a whole, and the stopped run does not count as a retry.
-  Give the worker container a stop grace period of at least 15 s.
-- **Upgrade.** Never edit the vendored migration. To upgrade PgQue, add a
-  migration with the `sql/pgque.sql` of the new release (it upgrades in
-  place) and update `docs/third-party.md`.
-- **Not included.** Priorities, delayed messages, unique messages, and
-  LISTEN/NOTIFY wakeups (an idle consumer waits for a tick of the active
-  worker or 5 s). Add one only when a feature needs it.
+- **One process.** The template runs one process on one host. A second
+  process on the same file is safe: the claim is one statement, and the
+  schedule upsert sends each slot once. It gives no extra throughput,
+  because SQLite has one writer.
+- **Shutdown.** SIGTERM stops new runs. A running handler gets 10 s; then
+  its context ends. A stopped message returns to the queue at once, and
+  the stopped run does not count as a retry. Give the container a stop
+  grace period of at least 15 s (`docker-compose.yml`).
+- **Tests.** `RunDue` runs one pass without a wait. `export_test.go`
+  gives the tests `SetClock`, `SetShutdownGrace`, and `SetPollInterval`
+  (see testing.md).
+- **Not included.** Parallel handlers, priorities, delayed messages, and
+  unique messages. Add one only when a feature needs it.
 
 ## Errors
 
 - Wrap with action context: `fmt.Errorf("inserting note: %w", err)`.
 - Each feature defines sentinel errors (`note.ErrNotFound`) and a
   `ValidationError` string type whose text is safe to show to end users.
-- Repos translate driver errors (`pgx.ErrNoRows`, PgError 23505) into
-  sentinels; nothing above `postgres.go` sees pgx error types.
+- Repos translate driver errors (`sql.ErrNoRows`, a unique violation of
+  SQLite) into sentinels; nothing above `sqlite.go` sees driver error
+  types.
 - Handlers are `web.HandlerE` and **return** their errors (see http.md):
   - `ValidationError` / conflict sentinels → 422 re-render with a message;
   - expected terminal states → `web.BadRequest` / `web.NotFound` /
@@ -436,18 +420,17 @@ for scheduled work.
   (`logger.ErrorContext(r.Context(), ...)`). The logging handler adds the
   context's correlation attributes to the record: `request_id` (seeded by
   `web.LogRequests`) and `user_id` (seeded by `auth.LoadIdentity`).
-  In a job, the worker adds `queue`, `consumer`, `message_id`,
-  `message_type`, and `message_retries` to the context of the handler.
+  In a job, the worker adds `message_id`, `message_type`, and
+  `message_retries` to the context of the handler.
   Outside requests (startup, shutdown, CLI), plain `Info`/`Error` is fine.
 - Middleware adds correlation attributes with
   `logging.WithAttrs(ctx, slog.String(...))` — never re-attach them by hand
   at call sites.
-- SQL traces exist only at `Debug`. The pgx adapter omits arguments and
-  driver error payloads because they can contain private data. Keep SQL
-  parameterized even in debug mode. The HTTP error boundary owns the
-  operational error record. Query traces carry the request context.
-- Levels: `Debug` = high-volume internals (incl. SQL), `Info` = lifecycle +
-  request log, `Warn` = recoverable oddities, `Error` = needs attention.
+- The app does not trace SQL queries. Never log SQL arguments: they can
+  contain private data. The HTTP error boundary owns the operational
+  error record.
+- Levels: `Debug` = high-volume internals, `Info` = lifecycle + request
+  log, `Warn` = recoverable oddities, `Error` = needs attention.
 
 ## Keep It Denormalized
 
@@ -456,7 +439,7 @@ This template optimizes for readability and agentic editing, not DRY:
 - Prefer explicit, repeated code over clever abstraction. Two similar
   handlers are better than one generic one.
 - No generic repositories, generic services, or base structs.
-- Every SQL query is written out in the `postgres.go` that uses it.
+- Every SQL query is written out in the `sqlite.go` that uses it.
 
 ## Use Current Go
 
@@ -465,7 +448,7 @@ This template optimizes for readability and agentic editing, not DRY:
   README.md in sync.
 - Use: `any`, `for i := range n`, `min`/`max`, `cmp.Or` for defaults,
   `slices`/`maps`, `math/rand/v2`, `errors.Join`, `crypto/pbkdf2`,
-  `http.CrossOriginProtection`, `http.MaxBytesHandler`.
+  `uuid.NewV7`, `http.CrossOriginProtection`, `http.MaxBytesHandler`.
 - Loop variables are per-iteration — never write `x := x` captures.
 - `gofmt -l -w .` before finishing any task. `just lint` must pass — it
   runs `go vet`, `go fix -diff` (the Go modernizers; run `go fix ./...`
@@ -509,7 +492,7 @@ This template optimizes for readability and agentic editing, not DRY:
   The `tool` directives in `tools.mod` pin the tool versions, and
   `tools.sum` holds their checksums. The justfile runs each tool with
   `go tool -modfile=tools.mod`. Keep tools out of `go.mod`, so the
-  application module has only pgx. To update a tool, run
+  application module has only the SQLite driver. To update a tool, run
   `go get -tool -modfile=tools.mod <package>@<version>`.
 - The repository has no CI/CD pipeline. Run `just ci` before each commit.
   When the Dockerfile or the Go version changes, also run `docker build .`.

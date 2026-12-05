@@ -16,10 +16,10 @@ var ErrNoSession = errors.New("no valid session")
 // Session is one row in the sessions table. The table stores only the
 // SHA-256 hash of the token; the raw token exists only in the cookie.
 type Session struct {
-	TokenHash string    `db:"token_hash"`
-	UserID    string    `db:"user_id"`
-	CreatedAt time.Time `db:"created_at"`
-	ExpiresAt time.Time `db:"expires_at"`
+	TokenHash string
+	UserID    string
+	CreatedAt time.Time
+	ExpiresAt time.Time
 }
 
 // Identity is the authenticated caller. LoadIdentity puts it in the

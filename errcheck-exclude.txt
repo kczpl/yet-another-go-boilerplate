@@ -9,7 +9,10 @@ fmt.Fprintln
 
 // A deferred Close after a read or at shutdown cannot change the result.
 // errcheck cannot see if the code read or wrote an io.Closer. After a
-// write, check the error of Close yourself.
+// write, check the error of Close yourself. A loop over sql.Rows checks
+// rows.Err() after the loop, so the deferred rows.Close() has no use.
 (io.Closer).Close
 (*net/http.Server).Close
-(*github.com/jackc/pgx/v5.Conn).Close
+(*database/sql.DB).Close
+(*database/sql.Conn).Close
+(*database/sql.Rows).Close

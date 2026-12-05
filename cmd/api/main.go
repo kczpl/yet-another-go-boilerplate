@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -16,8 +17,6 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
@@ -37,7 +36,7 @@ func main() {
 
 // command is a subcommand. It runs after the migrations. The process exits
 // when the command returns.
-type command func(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger, stdout io.Writer) error
+type command func(ctx context.Context, db *sql.DB, logger *slog.Logger, stdout io.Writer) error
 
 func run(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer) error {
 	cmd, err := parseCommand(args)
@@ -57,19 +56,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	}
 	logger := logging.New(stdout, cfg.LogLevel, format)
 
-	pool, err := database.Connect(ctx, cfg.DatabaseURL, logger)
+	db, err := database.Open(ctx, cfg.DatabasePath)
 	if err != nil {
-		return fmt.Errorf("connecting to postgres: %w", err)
+		return fmt.Errorf("opening the database: %w", err)
 	}
-	defer pool.Close()
+	defer db.Close()
 
-	if err := database.Migrate(ctx, pool, migrations.FS); err != nil {
+	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
 		return fmt.Errorf("running migrations: %w", err)
 	}
 	if cmd != nil {
-		return cmd(ctx, cfg, pool, logger, stdout)
+		return cmd(ctx, db, logger, stdout)
 	}
-	return serve(ctx, cfg, logger, pool)
+	return serve(ctx, cfg, logger, db)
 }
 
 // parseCommand checks the command name and the argument count before any
@@ -85,7 +84,7 @@ func parseCommand(args []string) (command, error) {
 			return nil, errors.New("usage: api migrate")
 		}
 		// run applies the migrations before every command.
-		return func(_ context.Context, _ config.Config, _ *pgxpool.Pool, logger *slog.Logger, _ io.Writer) error {
+		return func(_ context.Context, _ *sql.DB, logger *slog.Logger, _ io.Writer) error {
 			logger.Info("migrations applied")
 			return nil
 		}, nil
@@ -94,32 +93,32 @@ func parseCommand(args []string) (command, error) {
 			return nil, errors.New("usage: api adduser <email> <name>")
 		}
 		email, name := args[2], args[3]
-		return func(ctx context.Context, _ config.Config, pool *pgxpool.Pool, _ *slog.Logger, stdout io.Writer) error {
-			return addUser(ctx, pool, email, name, stdout)
+		return func(ctx context.Context, db *sql.DB, _ *slog.Logger, stdout io.Writer) error {
+			return addUser(ctx, db, email, name, stdout)
 		}, nil
-	case "worker":
-		if len(args) != 2 {
-			return nil, errors.New("usage: api worker")
+	case "backup":
+		if len(args) != 3 {
+			return nil, errors.New("usage: api backup <file>")
 		}
-		// The worker runs the background jobs until a signal stops it.
-		return func(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger, _ io.Writer) error {
-			return app.NewWorker(logger, cfg, pool).Run(ctx)
+		file := args[2]
+		return func(ctx context.Context, db *sql.DB, logger *slog.Logger, _ io.Writer) error {
+			return backup(ctx, db, logger, file)
 		}, nil
 	default:
-		return nil, fmt.Errorf("unknown command %q (expected migrate, adduser, or worker)", args[1])
+		return nil, fmt.Errorf("unknown command %q (expected migrate, adduser, or backup)", args[1])
 	}
 }
 
-// serve runs the HTTP server until ctx ends or a listener fails. Then it
-// drains the open requests.
-func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) error {
+// serve runs the HTTP server and the background worker until ctx ends or
+// a listener fails. Then it drains the open requests and the running job.
+func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, db *sql.DB) error {
 	models, err := app.NewModels(cfg)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
 		Addr:              cfg.Addr(),
-		Handler:           app.New(logger, cfg, pool, models),
+		Handler:           app.New(logger, cfg, db, models),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -140,6 +139,20 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *pg
 	go func() { errCh <- srv.ListenAndServe() }()
 	logger.Info("server started", "addr", srv.Addr, "env", cfg.Env)
 
+	// The worker runs the background jobs in this process. It stops with
+	// ctx and gives a running handler 10 seconds. It must stop before run
+	// closes the database.
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		app.NewWorker(logger, cfg, db).Run(workerCtx)
+	}()
+	defer func() {
+		stopWorker()
+		<-workerDone
+	}()
+
 	select {
 	case err := <-errCh:
 		return fmt.Errorf("listening and serving: %w", err)
@@ -159,13 +172,13 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *pg
 // There is no register page — this command is the way to create accounts.
 // It never accepts a password argument: argv leaks into the shell history
 // and the process list.
-func addUser(ctx context.Context, pool *pgxpool.Pool, email, name string, stdout io.Writer) error {
+func addUser(ctx context.Context, db *sql.DB, email, name string, stdout io.Writer) error {
 	// 18 random bytes encode to 24 base64url characters.
 	raw := make([]byte, 18)
 	rand.Read(raw) // crypto/rand.Read never returns an error (Go 1.24+).
 	password := base64.RawURLEncoding.EncodeToString(raw)
 
-	users := user.NewService(user.NewRepo(pool))
+	users := user.NewService(user.NewRepo(db))
 	u, err := users.Register(ctx, email, name, password)
 	if err != nil {
 		return fmt.Errorf("creating user: %w", err)
@@ -175,5 +188,15 @@ func addUser(ctx context.Context, pool *pgxpool.Pool, email, name string, stdout
 	fmt.Fprintf(stdout, "  id:    %s\n", u.ID)
 	fmt.Fprintf(stdout, "  email: %s\n", u.Email)
 	fmt.Fprintf(stdout, "  temporary password (shown once): %s\n", password)
+	return nil
+}
+
+// backup writes a consistent copy of the database to the new file. The
+// server can run and write at the same time.
+func backup(ctx context.Context, db *sql.DB, logger *slog.Logger, file string) error {
+	if err := database.Backup(ctx, db, file); err != nil {
+		return err
+	}
+	logger.Info("backup written", "file", file)
 	return nil
 }

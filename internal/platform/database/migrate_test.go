@@ -2,24 +2,34 @@ package database_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
-	"io"
-	"log/slog"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
-	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
 
+// TestMigrateConcurrentAndLateFiles runs two migrators on two handles of
+// one file, as two processes do, and then adds a file with an earlier
+// name.
 func TestMigrateConcurrentAndLateFiles(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	files := fstest.MapFS{"9002_create_probe.sql": {Data: []byte("CREATE TABLE migration_probe (id integer PRIMARY KEY)")}}
+	path := filepath.Join(t.TempDir(), "test.db")
+	db := testdb.NewAt(t, path)
+	other, err := database.Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer other.Close()
+
+	files := fstest.MapFS{"9002_create_probe.sql": {Data: []byte("CREATE TABLE migration_probe (id INTEGER PRIMARY KEY)")}}
 	results := make(chan error, 2)
-	for range 2 {
-		go func() { results <- database.Migrate(t.Context(), pool, files) }()
+	for _, handle := range []*sql.DB{db, other} {
+		go func() { results <- database.Migrate(t.Context(), handle, files) }()
 	}
 	for range 2 {
 		if err := <-results; err != nil {
@@ -28,84 +38,104 @@ func TestMigrateConcurrentAndLateFiles(t *testing.T) {
 	}
 	files["9001_late.sql"] = &fstest.MapFile{Data: []byte("INSERT INTO migration_probe VALUES (1)")}
 	for range 2 {
-		if err := database.Migrate(t.Context(), pool, files); err != nil {
+		if err := database.Migrate(t.Context(), db, files); err != nil {
 			t.Fatalf("Migrate with a late file: %v", err)
 		}
 	}
-	var count int
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM migration_probe").Scan(&count); err != nil {
-		t.Fatalf("counting probe rows: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("late migration inserted %d rows, want 1", count)
+	if n := count(t, db, "SELECT count(*) FROM migration_probe"); n != 1 {
+		t.Fatalf("late migration inserted %d rows, want 1", n)
 	}
 }
 
 func TestMigrateRollsBackFailedFile(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	files := fstest.MapFS{"9001_failure.sql": {Data: []byte("CREATE TABLE rollback_probe (id integer); SELECT 1 / 0;")}}
-	if err := database.Migrate(t.Context(), pool, files); err == nil {
+	db := testdb.New(t)
+	files := fstest.MapFS{"9001_failure.sql": {Data: []byte("CREATE TABLE rollback_probe (id INTEGER); INSERT INTO missing_table VALUES (1);")}}
+	if err := database.Migrate(t.Context(), db, files); err == nil {
 		t.Fatal("failed migration succeeded")
 	}
-	var absent bool
-	if err := pool.QueryRow(t.Context(), "SELECT to_regclass('rollback_probe') IS NULL").Scan(&absent); err != nil {
-		t.Fatalf("checking the probe table: %v", err)
-	}
-	if !absent {
+	if n := count(t, db, "SELECT count(*) FROM sqlite_schema WHERE name = 'rollback_probe'"); n != 0 {
 		t.Fatal("failed migration left its table behind")
 	}
-	var count int
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM schema_migrations WHERE filename = '9001_failure.sql'").Scan(&count); err != nil {
-		t.Fatalf("counting applied files: %v", err)
-	}
-	if count != 0 {
+	if n := count(t, db, "SELECT count(*) FROM schema_migrations WHERE filename = '9001_failure.sql'"); n != 0 {
 		t.Fatal("failed migration was recorded as applied")
 	}
-	files["9001_failure.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE rollback_probe (id integer)")}
-	if err := database.Migrate(t.Context(), pool, files); err != nil {
+	files["9001_failure.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE rollback_probe (id INTEGER)")}
+	if err := database.Migrate(t.Context(), db, files); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 }
 
-func TestMigrateIgnoresStatementTimeout(t *testing.T) {
+// TestMigrateRebuildKeepsTheChildRows builds the users table again, as a
+// migration must do to change a constraint. The notes of the users stay,
+// and the pool still enforces foreign keys after the migration.
+func TestMigrateRebuildKeepsTheChildRows(t *testing.T) {
 	t.Parallel()
-	base := testdb.New(t).Config().ConnString()
-	logger := logging.New(io.Discard, slog.LevelInfo, logging.JSON)
-	pool, err := database.Connect(t.Context(), withParam(t, base, "statement_timeout", "50ms"), logger)
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
+	db := testdb.New(t)
+	exec(t, db, "INSERT INTO users (id, email, name, password_hash) VALUES ('u1', 'a@example.com', 'A', 'x')")
+	exec(t, db, "INSERT INTO notes (id, user_id, text) VALUES ('n1', 'u1', 'note')")
+	files := fstest.MapFS{"9001_rebuild_users.sql": {Data: []byte(`
+		CREATE TABLE users_new (
+			id            TEXT PRIMARY KEY NOT NULL,
+			email         TEXT NOT NULL CHECK (length(email) BETWEEN 3 AND 254),
+			name          TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+			password_hash TEXT NOT NULL,
+			created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+		) STRICT;
+		INSERT INTO users_new SELECT * FROM users;
+		DROP TABLE users;
+		ALTER TABLE users_new RENAME TO users;
+		CREATE UNIQUE INDEX users_email_idx ON users (lower(email));`)}}
+	if err := database.Migrate(t.Context(), db, files); err != nil {
+		t.Fatalf("Migrate: %v", err)
 	}
-	t.Cleanup(pool.Close)
-
-	files := fstest.MapFS{"9001_slow.sql": {Data: []byte("SELECT pg_sleep(0.2)")}}
-	if err := database.Migrate(t.Context(), pool, files); err != nil {
-		t.Fatalf("slow migration: %v, want no statement timeout", err)
+	if n := count(t, db, "SELECT count(*) FROM notes"); n != 1 {
+		t.Fatalf("notes = %d, want 1: the rebuild deleted the child rows", n)
 	}
-	// The exemption must not leak into the pool.
-	if _, err := pool.Exec(t.Context(), "SELECT pg_sleep(0.2)"); err == nil {
-		t.Fatal("a slow query after Migrate passed the statement timeout")
+	// Two connections at once, so the check also sees the migration
+	// connection.
+	for range 2 {
+		conn, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatalf("Conn: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		var on int
+		if err := conn.QueryRowContext(t.Context(), "PRAGMA foreign_keys").Scan(&on); err != nil || on != 1 {
+			t.Fatalf("foreign_keys = %d, %v; want 1 after Migrate", on, err)
+		}
 	}
 }
 
-func TestMigrateCancellationReleasesLock(t *testing.T) {
+func TestMigrateRejectsABrokenForeignKey(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
+	db := testdb.New(t)
+	files := fstest.MapFS{"9001_orphan.sql": {Data: []byte("INSERT INTO notes (id, user_id, text) VALUES ('n1', 'missing', 'note')")}}
+	err := database.Migrate(t.Context(), db, files)
+	if err == nil || !strings.Contains(err.Error(), "refers to a missing row of users") {
+		t.Fatalf("Migrate = %v, want a foreign key error", err)
+	}
+	if n := count(t, db, "SELECT count(*) FROM notes"); n != 0 {
+		t.Fatalf("notes = %d, want 0 after the rollback", n)
+	}
+}
+
+func TestMigrateCancellation(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	files := fstest.MapFS{"9001_cancel.sql": {Data: []byte("SELECT 1")}}
+	files := fstest.MapFS{"9001_cancel.sql": {Data: []byte("CREATE TABLE cancel_probe (id INTEGER)")}}
 	fsys := cancelFS{MapFS: files, cancel: cancel}
-	if err := database.Migrate(ctx, pool, fsys); !errors.Is(err, context.Canceled) {
+	if err := database.Migrate(ctx, db, fsys); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context cancellation", err)
 	}
-	if err := database.Migrate(t.Context(), pool, files); err != nil {
+	// The canceled transaction released the write lock.
+	if err := database.Migrate(t.Context(), db, files); err != nil {
 		t.Fatalf("Migrate after the cancellation: %v", err)
 	}
-	var locks int
-	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&locks); err != nil {
-		t.Fatalf("counting advisory locks: %v", err)
-	}
-	if locks != 0 {
-		t.Fatalf("migration retained %d advisory locks", locks)
+	if n := count(t, db, "SELECT count(*) FROM schema_migrations WHERE filename = '9001_cancel.sql'"); n != 1 {
+		t.Fatalf("records = %d, want 1", n)
 	}
 }
 

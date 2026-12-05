@@ -40,9 +40,9 @@ func TestValidName(t *testing.T) {
 	}{
 		{"auth.delete_expired_sessions", true},
 		{"a", true},
-		{strings.Repeat("a", 57), true},
+		{strings.Repeat("a", 100), true},
 		{"", false},
-		{strings.Repeat("a", 58), false},
+		{strings.Repeat("a", 101), false},
 		{"Auth.delete", false},
 		{"auth delete", false},
 		{"auth-delete", false},
@@ -54,7 +54,7 @@ func TestValidName(t *testing.T) {
 	}
 }
 
-func TestErrorTextIsSafeForPostgres(t *testing.T) {
+func TestErrorTextIsSafeForAColumn(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string

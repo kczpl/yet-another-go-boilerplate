@@ -1,70 +1,78 @@
 package queue_test
 
 import (
-	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/queue"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
 
-// testQueue and testConsumer are the subscription of most tests.
-const (
-	testQueue    = "test"
-	testConsumer = "worker"
-)
-
-// newPool returns a database with the queue testQueue and the consumer
-// testConsumer. A tick lag of 10 ms lets Run deliver a message soon after
-// the send.
-func newPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	pool := testdb.New(t)
-	exec(t, pool, "SELECT pgque.create_queue($1)", testQueue)
-	exec(t, pool, "SELECT pgque.subscribe($1, $2)", testQueue, testConsumer)
-	exec(t, pool, "SELECT pgque.set_queue_config($1, 'ticker_max_lag', '10 milliseconds')", testQueue)
-	return pool
+// clock is a test clock. A test moves it to a due retry or to the next
+// schedule slot without a wait. A zero start follows the real time, so
+// a message that Send adds with the SQL clock is due at once.
+type clock struct {
+	mu     sync.Mutex
+	start  time.Time
+	offset time.Duration
 }
 
-func exec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
-		t.Fatalf("exec %q: %v", sql, err)
+func newClock() *clock { return &clock{} }
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.start.IsZero() {
+		return time.Now().Add(c.offset)
 	}
+	return c.start.Add(c.offset)
 }
 
-func count(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
+func (c *clock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.offset += d
+}
+
+// logBuffer collects the log output of a worker. Run writes from its own
+// goroutine.
+type logBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.String()
+}
+
+// newWorker returns a worker on the test clock that polls every 10 ms.
+func newWorker(db *sql.DB, c *clock, logs io.Writer) *queue.Worker {
+	w := queue.NewWorker(db, logging.New(logs, slog.LevelInfo, logging.JSON))
+	queue.SetClock(w, c.Now)
+	queue.SetPollInterval(w, 10*time.Millisecond)
+	return w
+}
+
+func send(t *testing.T, db queue.DB, typ string, payload any) int64 {
 	t.Helper()
-	var n int
-	if err := pool.QueryRow(t.Context(), sql, args...).Scan(&n); err != nil {
-		t.Fatalf("query %q: %v", sql, err)
-	}
-	return n
-}
-
-// newWorker returns a worker with one consumer on testQueue. The worker
-// ticks and retries the worker lock every 10 ms.
-func newWorker(pool *pgxpool.Pool, logs io.Writer) (*queue.Worker, *queue.Consumer) {
-	w := queue.NewWorker(pool, logging.New(logs, slog.LevelInfo, logging.JSON))
-	queue.SetIntervals(w, 10*time.Millisecond, 10*time.Millisecond)
-	return w, w.Consumer(testQueue, testConsumer)
-}
-
-func send(t *testing.T, pool *pgxpool.Pool, typ string, payload any) int64 {
-	t.Helper()
-	id, err := queue.Send(t.Context(), pool, testQueue, typ, payload)
+	id, err := queue.Send(t.Context(), db, typ, payload)
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -82,448 +90,362 @@ func runDue(t *testing.T, w *queue.Worker, want int) {
 	}
 }
 
-// makeRetriesDue moves the time of each retry to now.
-func makeRetriesDue(t *testing.T, pool *pgxpool.Pool) {
+func exec(t *testing.T, db *sql.DB, query string, args ...any) {
 	t.Helper()
-	exec(t, pool, "UPDATE pgque.retry_queue SET ev_retry_after = now()")
+	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
+		t.Fatalf("exec %q: %v", query, err)
+	}
 }
 
-// deadLetters returns the reason of each dead letter, in order.
-func deadLetters(t *testing.T, pool *pgxpool.Pool) []string {
+func count(t *testing.T, db *sql.DB, query string, args ...any) int {
 	t.Helper()
-	rows, _ := pool.Query(t.Context(), "SELECT dl_reason FROM pgque.dead_letter ORDER BY dl_id")
-	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	var n int
+	if err := db.QueryRowContext(t.Context(), query, args...).Scan(&n); err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	return n
+}
+
+// waiting returns the number of messages that are not dead letters.
+func waiting(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	return count(t, db, "SELECT count(*) FROM queue_messages WHERE dead_at IS NULL")
+}
+
+// deadLetters returns the error of each dead letter, in order.
+func deadLetters(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), "SELECT last_error FROM queue_messages WHERE dead_at IS NOT NULL ORDER BY id")
 	if err != nil {
+		t.Fatalf("listing dead letters: %v", err)
+	}
+	defer rows.Close()
+	var errs []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatalf("reading dead letters: %v", err)
+		}
+		errs = append(errs, s)
+	}
+	if err := rows.Err(); err != nil {
 		t.Fatalf("reading dead letters: %v", err)
 	}
-	return reasons
+	return errs
 }
 
-func retries(t *testing.T, pool *pgxpool.Pool) int {
+func lastError(t *testing.T, db *sql.DB) string {
 	t.Helper()
-	return count(t, pool, "SELECT count(*) FROM pgque.retry_queue")
+	var s string
+	if err := db.QueryRowContext(t.Context(), "SELECT last_error FROM queue_messages").Scan(&s); err != nil {
+		t.Fatalf("reading last_error: %v", err)
+	}
+	return s
 }
 
 func noop(context.Context, queue.Message) error { return nil }
 
-func fail(context.Context, queue.Message) error { return errors.New("boom") }
-
 func TestSendAndRunDeliversThePayload(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	id := send(t, pool, "test.echo", map[string]string{"user_id": "u-1"})
+	db := testdb.New(t)
+	id := send(t, db, "test.echo", map[string]string{"user_id": "u-1"})
 
 	var got queue.Message
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.echo", time.Minute, func(_ context.Context, msg queue.Message) error {
+	w := newWorker(db, newClock(), io.Discard)
+	w.Handle("test.echo", time.Minute, func(_ context.Context, msg queue.Message) error {
 		got = msg
 		return nil
 	})
 	runDue(t, w, 1)
 
-	if got.ID != id || got.Type != "test.echo" || got.Retries != 0 || got.CreatedAt.IsZero() {
-		t.Errorf("message = %+v, want id %d, type test.echo, 0 retries, a creation time", got, id)
+	if got.ID != id || got.Type != "test.echo" || got.Retries != 0 {
+		t.Errorf("message = %+v, want id %d, type test.echo, 0 retries", got, id)
 	}
-	var payload struct {
-		UserID string `json:"user_id"`
+	if string(got.Payload) != `{"user_id":"u-1"}` {
+		t.Errorf("payload = %s", got.Payload)
 	}
-	if err := json.Unmarshal(got.Payload, &payload); err != nil || payload.UserID != "u-1" {
-		t.Errorf("payload = %s (%v), want user_id u-1", got.Payload, err)
+	if time.Since(got.CreatedAt) > time.Minute {
+		t.Errorf("created at %v, want about now", got.CreatedAt)
+	}
+	if n := count(t, db, "SELECT count(*) FROM queue_messages"); n != 0 {
+		t.Errorf("messages = %d, want 0: a done message is deleted", n)
 	}
 	runDue(t, w, 0)
 }
 
-func TestSendTurnsNilIntoAnEmptyObject(t *testing.T) {
+func TestSendStoresNilAsAnEmptyObject(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	send(t, pool, "test.empty", nil)
-	// A typed nil encodes as null. The handler gets {} for it too.
-	var none map[string]string
-	send(t, pool, "test.empty", none)
-
-	var payloads []string
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.empty", time.Minute, func(_ context.Context, msg queue.Message) error {
-		payloads = append(payloads, string(msg.Payload))
-		return nil
-	})
-	runDue(t, w, 2)
-	if strings.Join(payloads, " ") != "{} {}" {
-		t.Errorf("payloads = %v, want [{} {}]", payloads)
-	}
-}
-
-func TestSendRejectsBadValues(t *testing.T) {
-	t.Parallel()
-	pool := newPool(t)
-	tests := []struct {
-		name    string
-		queue   string
-		typ     string
-		payload any
-	}{
-		{"empty type", testQueue, "", nil},
-		{"uppercase type", testQueue, "Test.type", nil},
-		{"space in type", testQueue, "test type", nil},
-		{"long type", testQueue, strings.Repeat("a", 58), nil},
-		{"payload without JSON", testQueue, "test.type", make(chan int)},
-		{"unknown queue", "nope", "test.type", nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, err := queue.Send(t.Context(), pool, tt.queue, tt.typ, tt.payload); err == nil {
-				t.Errorf("Send(%q, %q) succeeded, want an error", tt.queue, tt.typ)
-			}
-		})
-	}
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.type", time.Minute, noop)
-	runDue(t, w, 0)
-}
-
-func TestSendJoinsTheTransaction(t *testing.T) {
-	t.Parallel()
-	pool := newPool(t)
-	errRollback := errors.New("rollback")
-	sendIn := func(result error) error {
-		return pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-			if _, err := queue.Send(t.Context(), tx, testQueue, "test.tx", nil); err != nil {
-				return err
-			}
-			return result
-		})
-	}
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.tx", time.Minute, noop)
-
-	if err := sendIn(errRollback); !errors.Is(err, errRollback) {
-		t.Fatalf("rolled back transaction: %v", err)
-	}
-	runDue(t, w, 0)
-	if err := sendIn(nil); err != nil {
-		t.Fatalf("committed transaction: %v", err)
-	}
-	runDue(t, w, 1)
-}
-
-func TestFailedMessageRetriesWithBackoffThenGoesToTheDeadLetterQueue(t *testing.T) {
-	t.Parallel()
-	pool := newPool(t)
-	exec(t, pool, "SELECT pgque.set_queue_config($1, 'max_retries', '1')", testQueue)
-	send(t, pool, "test.flaky", nil)
-	var seen []int
-	var logs bytes.Buffer
-	w, c := newWorker(pool, &logs)
-	c.Handle("test.flaky", time.Minute, func(_ context.Context, msg queue.Message) error {
-		seen = append(seen, msg.Retries)
-		return errors.New("boom")
-	})
-
-	runDue(t, w, 1)
-	// The first retry waits 15s plus up to 25% jitter.
-	var delay float64
-	err := pool.QueryRow(t.Context(),
-		"SELECT extract(epoch FROM ev_retry_after - now()) FROM pgque.retry_queue").Scan(&delay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if delay < 14 || delay > 19 {
-		t.Errorf("first retry delay = %.2fs, want about [15s, 19s]", delay)
-	}
-	runDue(t, w, 0)
-
-	makeRetriesDue(t, pool)
-	runDue(t, w, 1)
-	if got := deadLetters(t, pool); len(got) != 1 || got[0] != "boom" {
-		t.Errorf("dead letters = %q, want [boom]", got)
-	}
-	if n := retries(t, pool); n != 0 {
-		t.Errorf("%d retries left, want 0", n)
-	}
-	runDue(t, w, 0)
-	if len(seen) != 2 || seen[0] != 0 || seen[1] != 1 {
-		t.Errorf("retries seen = %v, want [0 1]", seen)
-	}
-	// The log tells the decision that the worker stored.
-	for _, want := range []string{"it will retry", "it goes to the dead letter queue"} {
-		if n := strings.Count(logs.String(), want); n != 1 {
-			t.Errorf("the logs contain %q %d times, want once:\n%s", want, n, logs.String())
+	db := testdb.New(t)
+	var nilMap map[string]string
+	for _, payload := range []any{nil, nilMap} {
+		id := send(t, db, "test.empty", payload)
+		var stored string
+		if err := db.QueryRowContext(t.Context(), "SELECT payload FROM queue_messages WHERE id = ?", id).Scan(&stored); err != nil {
+			t.Fatalf("reading the payload: %v", err)
+		}
+		if stored != "{}" {
+			t.Errorf("payload of %#v = %s, want {}", payload, stored)
 		}
 	}
 }
 
-func TestPermanentErrorSkipsTheRetries(t *testing.T) {
+func TestSendRejectsAnInvalidType(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	send(t, pool, "test.bad_input", nil)
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.bad_input", time.Minute, func(context.Context, queue.Message) error {
-		return queue.Permanent(errors.New("bad payload"))
+	db := testdb.New(t)
+	for _, typ := range []string{"", "Test.Echo", "test echo", strings.Repeat("a", 101)} {
+		if _, err := queue.Send(t.Context(), db, typ, nil); err == nil {
+			t.Errorf("Send(%q) succeeded, want an error", typ)
+		}
+	}
+	if n := count(t, db, "SELECT count(*) FROM queue_messages"); n != 0 {
+		t.Fatalf("messages = %d, want 0", n)
+	}
+}
+
+func TestSendJoinsTheTransaction(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	for _, commit := range []bool{false, true} {
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		send(t, tx, "test.tx", nil)
+		if commit {
+			err = tx.Commit()
+		} else {
+			err = tx.Rollback()
+		}
+		if err != nil {
+			t.Fatalf("ending the transaction: %v", err)
+		}
+	}
+	if n := count(t, db, "SELECT count(*) FROM queue_messages"); n != 1 {
+		t.Fatalf("messages = %d, want only the committed one", n)
+	}
+}
+
+func TestFailedMessageRetriesWithBackoffThenDies(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	c := newClock()
+	var logs logBuffer
+	w := newWorker(db, c, &logs)
+	var seen []int
+	w.Handle("test.fail", time.Minute, func(_ context.Context, msg queue.Message) error {
+		seen = append(seen, msg.Retries)
+		return errors.New("boom")
 	})
+	send(t, db, "test.fail", nil)
 
 	runDue(t, w, 1)
-	if got := deadLetters(t, pool); len(got) != 1 || got[0] != "bad payload" {
-		t.Errorf("dead letters = %q, want [bad payload]", got)
+	if waiting(t, db) != 1 || lastError(t, db) != "boom" {
+		t.Fatalf("after the first failure: waiting %d, last error %q; want 1, boom", waiting(t, db), lastError(t, db))
 	}
-	if n := retries(t, pool); n != 0 {
-		t.Errorf("%d retries, want 0", n)
+	if !strings.Contains(logs.String(), "message failed; it will retry") {
+		t.Errorf("log has no retry record:\n%s", logs.String())
 	}
+	// The retry waits for its backoff.
+	runDue(t, w, 0)
+	// The longest backoff is 1 hour plus 25 % jitter.
+	for range 5 {
+		c.Add(2 * time.Hour)
+		runDue(t, w, 1)
+	}
+	want := []int{0, 1, 2, 3, 4, 5}
+	if len(seen) != len(want) {
+		t.Fatalf("handler saw retries %v, want %v", seen, want)
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("handler saw retries %v, want %v", seen, want)
+		}
+	}
+	if got := deadLetters(t, db); len(got) != 1 || got[0] != "boom" {
+		t.Fatalf("dead letters = %q, want [boom]", got)
+	}
+	if !strings.Contains(logs.String(), "message failed; it goes to the dead letter queue") {
+		t.Errorf("log has no dead letter record:\n%s", logs.String())
+	}
+	c.Add(2 * time.Hour)
 	runDue(t, w, 0)
 }
 
-func TestPermanentKeepsTheCause(t *testing.T) {
+func TestPermanentErrorSkipsTheRetries(t *testing.T) {
 	t.Parallel()
+	db := testdb.New(t)
+	w := newWorker(db, newClock(), io.Discard)
+	w.Handle("test.bad", time.Minute, func(context.Context, queue.Message) error {
+		return queue.Permanent(errors.New("bad payload"))
+	})
+	send(t, db, "test.bad", nil)
+	runDue(t, w, 1)
+	if got := deadLetters(t, db); len(got) != 1 || got[0] != "bad payload" {
+		t.Fatalf("dead letters = %q, want [bad payload]", got)
+	}
 	if queue.Permanent(nil) != nil {
 		t.Error("Permanent(nil) != nil")
-	}
-	cause := errors.New("cause")
-	if err := queue.Permanent(cause); !errors.Is(err, cause) || err.Error() != "cause" {
-		t.Errorf("Permanent(cause) = %v, want a wrapper of cause", err)
-	}
-}
-
-func TestHandlerFailuresBecomeRetries(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		timeout time.Duration
-		handler queue.Handler
-	}{
-		{"panic", time.Minute, func(context.Context, queue.Message) error { panic("kaboom") }},
-		{"timeout", 50 * time.Millisecond, func(ctx context.Context, _ queue.Message) error {
-			<-ctx.Done()
-			return ctx.Err()
-		}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			pool := newPool(t)
-			send(t, pool, "test.fails", nil)
-			w, c := newWorker(pool, io.Discard)
-			c.Handle("test.fails", tt.timeout, tt.handler)
-
-			runDue(t, w, 1)
-			if n := retries(t, pool); n != 1 {
-				t.Errorf("%d retries, want 1", n)
-			}
-		})
 	}
 }
 
 func TestMessageWithoutHandlerRetries(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	exec(t, pool, "SELECT pgque.set_queue_config($1, 'max_retries', '0')", testQueue)
-	send(t, pool, "test.newer_release", nil)
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.known", time.Minute, noop)
-
+	db := testdb.New(t)
+	w := newWorker(db, newClock(), io.Discard)
+	w.Handle("test.known", time.Minute, noop)
+	send(t, db, "test.unknown", nil)
 	runDue(t, w, 1)
-	want := `no handler for the message type "test.newer_release"`
-	if got := deadLetters(t, pool); len(got) != 1 || got[0] != want {
-		t.Errorf("dead letters = %q, want [%s]", got, want)
+	if waiting(t, db) != 1 || !strings.Contains(lastError(t, db), "no handler") {
+		t.Fatalf("waiting %d, last error %q; want a retry without a handler", waiting(t, db), lastError(t, db))
 	}
 }
 
-func TestFailureRetriesOnlyItsMessage(t *testing.T) {
+func TestHandlerPanicBecomesAnError(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	for n := range 3 {
-		send(t, pool, "test.some_fail", map[string]int{"n": n})
+	db := testdb.New(t)
+	w := newWorker(db, newClock(), io.Discard)
+	w.Handle("test.panic", time.Minute, func(context.Context, queue.Message) error { panic("kaboom") })
+	send(t, db, "test.panic", nil)
+	runDue(t, w, 1)
+	if !strings.Contains(lastError(t, db), "handler panic: kaboom") {
+		t.Fatalf("last error = %q, want the panic", lastError(t, db))
 	}
-	var ran []string
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.some_fail", time.Minute, func(_ context.Context, msg queue.Message) error {
-		ran = append(ran, string(msg.Payload)+"#"+strconv.Itoa(msg.Retries))
-		if string(msg.Payload) == `{"n": 1}` {
-			return errors.New("boom")
-		}
+}
+
+func TestHandlerTimeoutEndsItsContext(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	w := newWorker(db, newClock(), io.Discard)
+	w.Handle("test.slow", 10*time.Millisecond, func(ctx context.Context, _ queue.Message) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	send(t, db, "test.slow", nil)
+	runDue(t, w, 1)
+	// A timeout is a failure of the message, not a stop of the worker.
+	if waiting(t, db) != 1 || !strings.Contains(lastError(t, db), "deadline exceeded") {
+		t.Fatalf("waiting %d, last error %q; want a retry after the timeout", waiting(t, db), lastError(t, db))
+	}
+}
+
+// TestCrashedRunRunsAgainAfterTheLease simulates a crash: a run that
+// started (runs = 1, run_at at the end of the lease) and never stored its
+// result.
+func TestCrashedRunRunsAgainAfterTheLease(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	c := newClock()
+	w := newWorker(db, c, io.Discard)
+	var retries []int
+	w.Handle("test.crash", time.Minute, func(_ context.Context, msg queue.Message) error {
+		retries = append(retries, msg.Retries)
 		return nil
 	})
+	id := send(t, db, "test.crash", nil)
+	exec(t, db, "UPDATE queue_messages SET runs = 1, run_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+2 minutes') WHERE id = ?", id)
 
-	runDue(t, w, 3)
-	makeRetriesDue(t, pool)
+	runDue(t, w, 0)
+	c.Add(3 * time.Minute)
 	runDue(t, w, 1)
-	want := `{"n": 0}#0 {"n": 1}#0 {"n": 2}#0 {"n": 1}#1`
-	if got := strings.Join(ran, " "); got != want {
-		t.Errorf("ran %s, want %s", got, want)
+	if len(retries) != 1 || retries[0] != 1 {
+		t.Fatalf("handler saw retries %v, want [1]: the crashed run counts", retries)
 	}
 }
 
-func TestLargeBatchOfFailuresFinishes(t *testing.T) {
+func TestCrashLoopBecomesADeadLetter(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	// A worker that was down gets the whole backlog in one batch. When the
-	// finish reads the batch again for each failure, this batch does not
-	// finish within the finish timeout, and the consumer stops.
-	const n = 12000
-	exec(t, pool, `
-		SELECT pgque.send($1, 'test.backlog', jsonb_build_object('n', i))
-		FROM generate_series(1, $2) AS i`, testQueue, n)
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.backlog", time.Minute, func(_ context.Context, msg queue.Message) error {
-		var p struct{ N int }
-		if err := json.Unmarshal(msg.Payload, &p); err != nil {
-			return err
-		}
-		if p.N%2 == 0 {
-			return queue.Permanent(errors.New("bad payload"))
-		}
-		return errors.New("boom")
+	db := testdb.New(t)
+	w := newWorker(db, newClock(), io.Discard)
+	ran := false
+	w.Handle("test.crash", time.Minute, func(context.Context, queue.Message) error {
+		ran = true
+		return nil
 	})
-
-	runDue(t, w, n)
-	if got := retries(t, pool); got != n/2 {
-		t.Errorf("%d retries, want %d", got, n/2)
-	}
-	if got := count(t, pool, "SELECT count(*) FROM pgque.dead_letter"); got != n/2 {
-		t.Errorf("%d dead letters, want %d", got, n/2)
-	}
-	runDue(t, w, 0)
-}
-
-func TestLogsOmitThePayload(t *testing.T) {
-	t.Parallel()
-	pool := newPool(t)
-	id := send(t, pool, "test.private", map[string]string{"note": "s3cret"})
-	var logs bytes.Buffer
-	w, c := newWorker(pool, &logs)
-	c.Handle("test.private", time.Minute, fail)
-
+	id := send(t, db, "test.crash", nil)
+	// Six earlier runs did not finish.
+	exec(t, db, "UPDATE queue_messages SET runs = 6 WHERE id = ?", id)
 	runDue(t, w, 1)
-	if strings.Contains(logs.String(), "s3cret") {
-		t.Errorf("the logs contain the payload:\n%s", logs.String())
+	if ran {
+		t.Error("the handler ran after the retries were used up")
 	}
-	for _, want := range []string{`"message_id":` + strconv.FormatInt(id, 10), "message failed; it will retry"} {
-		if !strings.Contains(logs.String(), want) {
-			t.Errorf("the logs do not contain %s:\n%s", want, logs.String())
-		}
-	}
-}
-
-func TestMaintenanceRotatesTheTables(t *testing.T) {
-	t.Parallel()
-	pool := newPool(t)
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.type", time.Minute, noop)
-	runDue(t, w, 0)
-	// PgQue rotates when the rotation period passed and the slowest
-	// consumer is past the last rotation. The xmin of a tick snapshot
-	// covers the whole server, so a transaction of a parallel test can
-	// hold it back. Move the last rotation to the start of time.
-	exec(t, pool, `
-		UPDATE pgque.queue SET queue_switch_time = now() - interval '3 hours', queue_switch_step2 = 0
-		WHERE queue_name = $1`, testQueue)
-
-	runDue(t, w, 0)
-	n := count(t, pool, `
-		SELECT count(*) FROM pgque.queue
-		WHERE queue_name = $1 AND queue_cur_table = 1 AND queue_switch_step2 IS NOT NULL`, testQueue)
-	if n != 1 {
-		t.Error("the maintenance did not rotate the event table in two steps")
+	if got := deadLetters(t, db); len(got) != 1 || got[0] != "the message did not finish in 6 runs" {
+		t.Fatalf("dead letters = %q", got)
 	}
 }
 
 func TestMaintenancePurgesOldDeadLetters(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	old := send(t, pool, "test.dead", nil)
-	send(t, pool, "test.dead", nil)
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.dead", time.Minute, func(context.Context, queue.Message) error {
-		return queue.Permanent(errors.New("dead"))
-	})
-	runDue(t, w, 2)
-	exec(t, pool, "UPDATE pgque.dead_letter SET dl_time = now() - interval '8 days' WHERE ev_id = $1", old)
-
+	db := testdb.New(t)
+	w := newWorker(db, newClock(), io.Discard)
+	exec(t, db, `
+		INSERT INTO queue_messages (type, payload, dead_at, last_error) VALUES
+			('test.old', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-8 days'), 'boom'),
+			('test.recent', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day'), 'boom')`)
 	runDue(t, w, 0)
-	if got := deadLetters(t, pool); len(got) != 1 {
-		t.Errorf("%d dead letters, want the recent one", len(got))
+	var left string
+	if err := db.QueryRowContext(t.Context(), "SELECT group_concat(type) FROM queue_messages").Scan(&left); err != nil {
+		t.Fatalf("reading messages: %v", err)
+	}
+	if left != "test.recent" {
+		t.Fatalf("messages left = %q, want test.recent", left)
 	}
 }
 
-// openBatchAndCrash opens the next batch of testConsumer as a worker that
-// crashes before it finishes the batch. runs is the stored count of the
-// earlier runs that did not finish.
-func openBatchAndCrash(t *testing.T, pool *pgxpool.Pool, runs int) {
-	t.Helper()
-	exec(t, pool, "SELECT pgque.force_next_tick($1)", testQueue)
-	exec(t, pool, "SELECT pgque.ticker()")
-	exec(t, pool, "SELECT pgque.next_batch($1, $2)", testQueue, testConsumer)
-	if runs > 0 {
-		exec(t, pool, `
-			INSERT INTO queue_batch_runs (batch_id, runs)
-			SELECT current_batch, $3 FROM pgque.get_consumer_info($1, $2)`, testQueue, testConsumer, runs)
-	}
-}
-
-func TestBatchThatCameBackRunsAgain(t *testing.T) {
+func TestLogsOmitThePayload(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	send(t, pool, "test.crash", nil)
-	openBatchAndCrash(t, pool, 0)
-	var seen []int
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.crash", time.Minute, func(_ context.Context, msg queue.Message) error {
-		seen = append(seen, msg.Retries)
-		return nil
+	db := testdb.New(t)
+	var logs logBuffer
+	w := newWorker(db, newClock(), &logs)
+	w.Handle("test.private", time.Minute, func(context.Context, queue.Message) error {
+		return queue.Permanent(errors.New("boom"))
 	})
-
+	id := send(t, db, "test.private", map[string]string{"note": "private-value"})
 	runDue(t, w, 1)
-	if len(seen) != 1 || seen[0] != 0 {
-		t.Errorf("retries seen = %v, want [0]", seen)
+	out := logs.String()
+	if strings.Contains(out, "private-value") {
+		t.Errorf("log contains the payload:\n%s", out)
 	}
-	// The finished batch deletes its count.
-	if n := count(t, pool, "SELECT count(*) FROM queue_batch_runs"); n != 0 {
-		t.Errorf("%d run counts left, want 0", n)
+	for _, want := range []string{`"message_type":"test.private"`, `"message_id":` + jsonInt(id), `"message_retries":0`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log does not contain %s:\n%s", want, out)
+		}
 	}
 }
 
-func TestBatchThatNeverFinishesRetriesItsMessages(t *testing.T) {
-	t.Parallel()
-	pool := newPool(t)
-	send(t, pool, "test.crash", nil)
-	// Two runs crashed the worker, and the third run crashes it now.
-	openBatchAndCrash(t, pool, 2)
-	var seen []int
-	var logs bytes.Buffer
-	w, c := newWorker(pool, &logs)
-	c.Handle("test.crash", time.Minute, func(_ context.Context, msg queue.Message) error {
-		seen = append(seen, msg.Retries)
-		return nil
-	})
-
-	// The worker does not run the handler of the batch a fourth time.
-	runDue(t, w, 1)
-	if len(seen) != 0 {
-		t.Errorf("the handler ran %d times, want 0", len(seen))
-	}
-	if n := retries(t, pool); n != 1 {
-		t.Errorf("%d retries, want 1", n)
-	}
-	if !strings.Contains(logs.String(), "batch did not finish in earlier runs") {
-		t.Errorf("the logs do not report the batch:\n%s", logs.String())
-	}
-	// The message comes back in a new batch with one retry.
-	makeRetriesDue(t, pool)
-	runDue(t, w, 1)
-	if len(seen) != 1 || seen[0] != 1 {
-		t.Errorf("retries seen = %v, want [1]", seen)
-	}
+func jsonInt(n int64) string {
+	b, _ := json.Marshal(n)
+	return string(b)
 }
 
-func TestBatchThatNeverFinishesEndsInTheDeadLetterQueue(t *testing.T) {
+func TestHandleAndSchedulePanicOnBadRegistrations(t *testing.T) {
 	t.Parallel()
-	pool := newPool(t)
-	exec(t, pool, "SELECT pgque.set_queue_config($1, 'max_retries', '0')", testQueue)
-	send(t, pool, "test.crash", nil)
-	openBatchAndCrash(t, pool, 2)
-	w, c := newWorker(pool, io.Discard)
-	c.Handle("test.crash", time.Minute, noop)
-
-	runDue(t, w, 1)
-	if got := deadLetters(t, pool); len(got) != 1 || got[0] != "the batch did not finish in 3 runs" {
-		t.Errorf("dead letters = %q, want the batch reason", got)
+	tests := []struct {
+		name string
+		reg  func(w *queue.Worker)
+	}{
+		{"invalid type", func(w *queue.Worker) { w.Handle("Bad", time.Minute, noop) }},
+		{"second handler", func(w *queue.Worker) { w.Handle("test.a", time.Minute, noop) }},
+		{"zero timeout", func(w *queue.Worker) { w.Handle("test.b", 0, noop) }},
+		{"nil handler", func(w *queue.Worker) { w.Handle("test.b", time.Minute, nil) }},
+		{"schedule without handler", func(w *queue.Worker) { w.Schedule("test.b", time.Hour, 0) }},
+		{"short interval", func(w *queue.Worker) { w.Schedule("test.a", time.Second, 0) }},
+		{"offset too large", func(w *queue.Worker) { w.Schedule("test.a", time.Hour, time.Hour) }},
+		{"negative offset", func(w *queue.Worker) { w.Schedule("test.a", time.Hour, -time.Second) }},
+		{"second schedule", func(w *queue.Worker) {
+			w.Schedule("test.a", time.Hour, 0)
+			w.Schedule("test.a", time.Hour, 0)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := queue.NewWorker(nil, slog.New(slog.DiscardHandler))
+			w.Handle("test.a", time.Minute, noop)
+			defer func() {
+				if recover() == nil {
+					t.Fatal("no panic")
+				}
+			}()
+			tt.reg(w)
+		})
 	}
 }

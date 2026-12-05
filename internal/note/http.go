@@ -172,7 +172,7 @@ func formatCursor(c Cursor) string {
 
 // parseCursor decodes the output of formatCursor. An empty s is the start
 // of the list. A client can send any text, so parseCursor also validates
-// the id before it reaches the uuid cast.
+// the id and the time.
 func parseCursor(s string) (Cursor, error) {
 	if s == "" {
 		return Cursor{}, nil
@@ -188,8 +188,8 @@ func parseCursor(s string) (Cursor, error) {
 	return Cursor{CreatedAt: t, ID: id}, nil
 }
 
-// isUUID checks the canonical 8-4-4-4-12 form. It keeps garbage out of the
-// uuid cast. Postgres remains the authority.
+// isUUID checks the canonical 8-4-4-4-12 form of the ids in the database.
+// It keeps garbage out of the queries: a malformed id is not found.
 func isUUID(s string) bool {
 	if len(s) != 36 {
 		return false
