@@ -18,6 +18,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
+	"github.com/kczpl/yet-another-go-boilerplate/migrations"
 )
 
 // passwordPattern matches the printed temporary password: 18 random bytes
@@ -64,6 +65,40 @@ func TestRunAddUser(t *testing.T) {
 	}
 	if u.Name != "Ada Lovelace" {
 		t.Fatalf("name = %q, want %q", u.Name, "Ada Lovelace")
+	}
+}
+
+func TestRunMigrateCreatesTheSchema(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "app.db")
+	getenv := func(key string) string {
+		if key == "DATABASE_PATH" {
+			return path
+		}
+		return ""
+	}
+	// The second run finds each file applied and changes nothing.
+	for range 2 {
+		var out strings.Builder
+		if err := run(t.Context(), []string{"api", "migrate"}, getenv, &out); err != nil {
+			t.Fatalf("run migrate: %v", err)
+		}
+		if !strings.Contains(out.String(), "migrations applied") {
+			t.Fatalf("output = %q, want %q", out.String(), "migrations applied")
+		}
+	}
+	files, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatalf("Glob: %v", err)
+	}
+	db, err := database.Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil || n != len(files) {
+		t.Fatalf("applied migrations = %d, %v; want %d", n, err, len(files))
 	}
 }
 

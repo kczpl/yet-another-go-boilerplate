@@ -178,6 +178,62 @@ func TestWithTxRollsBackOnError(t *testing.T) {
 	}
 }
 
+// In the deferred mode, a transaction starts as a reader. Two readers that
+// then write can fail at once with SQLITE_BUSY, without a wait.
+// _txlock=immediate makes the second writer wait for the first.
+func TestWithTxSerializesTheWriters(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	exec(t, db, "CREATE TABLE counter (n INTEGER NOT NULL) STRICT")
+	exec(t, db, "INSERT INTO counter VALUES (0)")
+	const writers = 20
+	errs := make(chan error, writers)
+	for range writers {
+		go func() {
+			errs <- database.WithTx(t.Context(), db, func(tx *sql.Tx) error {
+				var n int
+				if err := tx.QueryRowContext(t.Context(), "SELECT n FROM counter").Scan(&n); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(t.Context(), "UPDATE counter SET n = ?", n+1)
+				return err
+			})
+		}()
+	}
+	for range writers {
+		if err := <-errs; err != nil {
+			t.Errorf("WithTx: %v", err)
+		}
+	}
+	if n := count(t, db, "SELECT n FROM counter"); n != writers {
+		t.Fatalf("counter = %d, want %d", n, writers)
+	}
+}
+
+// SQLite has no statement timeout. The context is the only limit of a
+// query, so the driver must stop the query when the context ends.
+func TestQueryStopsWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		// The recursive query never ends by itself.
+		done <- db.QueryRowContext(ctx, `
+			WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+			SELECT count(*) FROM n`).Scan(new(int))
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the endless query returned without an error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the query did not stop when the context ended")
+	}
+}
+
 func TestBackupWritesAPrivateCopy(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)

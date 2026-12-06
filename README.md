@@ -3,7 +3,8 @@
 <p align="center">
   <img alt="Go" src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?logo=go&logoColor=white">
   <img alt="net/http" src="https://img.shields.io/badge/net%2Fhttp-stdlib-00ADD8?logo=go&logoColor=white">
-  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-pure%20Go-003B57?logo=sqlite&logoColor=white">
+  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-3.54-003B57?logo=sqlite&logoColor=white">
+  <img alt="modernc.org/sqlite" src="https://img.shields.io/badge/modernc.org%2Fsqlite-pure%20Go-003B57?logo=go&logoColor=white">
   <img alt="htmx" src="https://img.shields.io/badge/htmx-2-3366CC?logoColor=white">
   <img alt="just" src="https://img.shields.io/badge/just-tasks-DE5FE9?logo=just&logoColor=white">
 </p>
@@ -872,8 +873,10 @@ go mod edit -module github.com/you/your-service tools.mod
 The template deliberately has no public registration, password reset, or
 generic unit of work. This branch runs as one process on one host:
 
-- **One process on one VPS.** Run one replica only, behind a TLS proxy.
-  The login, chat, and triage rate limits count in the memory of the
+- **One process on one VPS.** Run one replica only, behind a TLS proxy:
+  one container with compose, or one systemd service (see [Run with
+  systemd, without Docker](#run-with-systemd-without-docker)). The
+  login, chat, and triage rate limits count in the memory of the
   process.
 - **The compose settings.** Without values in `.env`, compose runs the
   app as production (a Secure cookie and HSTS) and reads the client
@@ -910,7 +913,7 @@ Before a public deployment, work through "Not Included — Add Before
 Production" in [`.agents/rules/security.md`](.agents/rules/security.md):
 TLS, a model budget, metrics, and backups.
 
-### Deploy an update
+### Deploy an update with Docker
 
 On the server, in the project directory:
 
@@ -942,3 +945,106 @@ docker compose logs -f api
 - The build of the SQLite driver needs much memory. In a container with
   1 CPU and 1 GB, it used all the memory and took 40 s. On a small VPS,
   add swap, or build the image on another machine.
+
+### Run with systemd, without Docker
+
+The binary is static and holds the migrations, the templates, and the
+assets. The database is one file. So a server needs only the binary, a
+user, and these unit files:
+
+```ini
+# /etc/systemd/system/app.service
+[Unit]
+Description=app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=app
+Group=app
+ExecStart=/usr/local/bin/app
+EnvironmentFile=/etc/app.env
+Environment=DATABASE_PATH=/var/lib/app/app.db
+# systemd creates /var/lib/app for the user app with the mode 0700.
+StateDirectory=app
+StateDirectoryMode=0700
+Restart=on-failure
+# The worker gives a running job 10 s, then 2 s more.
+TimeoutStopSec=15s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```ini
+# /etc/systemd/system/app-backup.service
+[Unit]
+Description=app backup
+
+[Service]
+Type=oneshot
+User=app
+Group=app
+Environment=DATABASE_PATH=/var/lib/app/app.db
+# systemd reads %% as %.
+ExecStart=/bin/sh -c 'exec /usr/local/bin/app backup "/var/backups/app/app-$(date +%%F-%%H%%M).db"'
+ExecStartPost=/usr/bin/find /var/backups/app -name app-*.db -mtime +14 -delete
+```
+
+```ini
+# /etc/systemd/system/app-backup.timer
+[Unit]
+Description=app backup each night
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`/etc/app.env` holds the settings and the keys. systemd reads it as
+root, so give it the mode 0600:
+
+```bash
+ENVIRONMENT=production
+CLIENT_IP_HEADER=X-Forwarded-For
+# HOST=localhost and PORT=8080 are the defaults: the proxy on the host
+# connects to 127.0.0.1:8080.
+# LLM_MODEL=anthropic/claude-opus-5-5
+# ANTHROPIC_API_KEY=
+```
+
+Build the binary on your machine, and set up the server once:
+
+```bash
+just build && scp bin/api server:/tmp/app        # on your machine
+sudo install -m 755 /tmp/app /usr/local/bin/app  # on the server
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin app
+sudo install -d -o app -g app -m 700 /var/backups/app
+sudo install -m 600 /dev/null /etc/app.env       # then write the settings
+sudo systemctl daemon-reload
+sudo systemctl enable --now app.service app-backup.timer
+sudo -u app env DATABASE_PATH=/var/lib/app/app.db /usr/local/bin/app adduser bob@example.com "Bob"
+journalctl -u app -f
+```
+
+To deploy an update, make a backup with the old binary, keep the old
+binary, and restart:
+
+```bash
+sudo systemctl start app-backup.service
+sudo cp /usr/local/bin/app /usr/local/bin/app.previous
+sudo install -m 755 /tmp/app /usr/local/bin/app
+sudo systemctl restart app
+```
+
+To go back, copy `app.previous` over `app` and restart. A failed
+migration changes nothing, as in Docker. systemd stops the restarts
+after 5 failures in 10 s, and `systemctl status app` shows the error.
+

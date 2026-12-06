@@ -153,16 +153,17 @@ db := testdb.New(t) // private, fully migrated SQLite file in t.TempDir()
   complexity, tests, and vulncheck) on your machine before each commit.
   `just test` passes extra arguments safely and disables result caching
   so database tests run on every invocation.
-- `cmd/api/main_test.go` runs `run` as production does: `adduser`,
-  `backup` (also without the migrations and without the database
-  file), the bad arguments, and the
-  server with its worker.
+- `cmd/api/main_test.go` runs `run` as production does: `migrate`,
+  `adduser`, `backup` (also without the migrations and without the
+  database file), the bad arguments, and the server with its worker.
 - Keep the job queue tests (see What to Test Where).
 - Keep migration tests for rollback, parallel calls on two handles, late
   files, cancellation, a table rebuild that keeps the child rows, and a
   file that breaks a foreign key; after each one, the pool must enforce
   foreign keys. Keep the tests of the connection settings, the file
-  modes, the backup, and the time text (`database_test.go`). Keep HTTP tests for
+  modes, the backup, the time text, the writers that wait for the write
+  lock (`_txlock=immediate`), and the query that stops when its context
+  ends (`database_test.go`). Keep HTTP tests for
   database failures, the probes, and htmx cache headers.
 - Browser verification complements httptest. HTTP tests cannot detect CSP
   violations or a broken DOM swap. Use a browser when the htmx flow changes.
