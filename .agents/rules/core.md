@@ -23,11 +23,12 @@ a convention here, not there.
 
 ```
 cmd/api/            main + run() + serve(); subcommands migrate, adduser,
-                    worker; debug listener; no business logic
+                    worker; debug listener (/metrics, pprof, expvar);
+                    no business logic
 migrations/         embedded SQL, append-only; new files are timestamp-prefixed;
                     *_install_pgque.sql is vendored PgQue
-internal/platform/  shared infrastructure: config, database, logging, web,
-                    queue, llm, systemone; one subpackage per provider API
+internal/platform/  shared infrastructure: config, database, logging,
+                    metrics, web, queue, llm, systemone; one subpackage per provider API
                     (llm/anthropic, llm/chatcompletions, systemone/typesafe)
 internal/app/       composition — the only place that wires features:
                     app.go the routes, worker.go the jobs; models.go
@@ -82,7 +83,10 @@ internal/testdb/    test databases
 7. If the feature has background jobs, add a migration that creates its
    queue and subscribes `worker`, add `jobs.go`, and call
    `<name>.Jobs(w, svc)` in `app.NewWorker` (see Background Jobs).
-8. `just ci` must pass.
+8. If users open a page of the feature often, add a scenario to
+   `TestPerformanceBudgets` and its budgets to `perf/budgets.json` (see
+   observability.md "Performance Budgets").
+9. `just ci` must pass. It includes `just budget`.
 
 A feature that stores nothing skips step 1 and omits `repository.go` and
 `postgres.go`. Copy `internal/chat` (LLM) or `internal/triage` (System
@@ -153,8 +157,12 @@ the service:
 ## Dependency Injection
 
 - Explicit constructor injection only: `NewRepo(pool)`, `NewService(repo)`,
-  `app.New(logger, cfg, pool, models)`. Adding a dependency means adding a
-  parameter — the compiler then finds every wiring point.
+  `app.New(logger, cfg, pool, models, reg)`. Adding a dependency means
+  adding a parameter — the compiler then finds every wiring point.
+- `cmd/api` builds one `*metrics.Registry` for each process and passes it
+  to `database.Connect`, `app.New`, and `app.NewWorker`. Code registers
+  its metrics in its constructor. A nil registry discards the values, so a
+  test that does not check metrics passes nil (see observability.md).
 - No DI frameworks, no package-level mutable state, no `init()`.
   Package-level values are limited to error sentinels, embedded files, and
   parsed templates that callers never modify. Tests may also keep compiled
@@ -262,8 +270,10 @@ the service:
   holds a connection and its locks for the whole call.
 - Check the output of a model like user input. `triage.decide` rejects an
   unknown option and a probability outside 0..1.
-- Log only the usage counts and the model version. Never log a key, a
-  prompt, a state, or an answer.
+- `app.New` wraps each provider (`internal/app/observe.go`), so each call
+  writes one `model call` record and the model metrics: the model, the
+  duration, the token counts, and the outcome. A feature does not log its
+  calls itself. Never log a key, a prompt, a state, or an answer.
 
 ### Add a Provider
 
@@ -407,6 +417,11 @@ for scheduled work.
 
 ## Errors
 
+- An error is never silent. Return it to a boundary that logs it once:
+  `web.RespondError` for a request, the worker for a job message, `run`
+  for a command. A goroutine without a caller logs its own error at
+  ERROR. A `log_records_total` counter counts each ERROR record (see
+  observability.md).
 - Wrap with action context: `fmt.Errorf("inserting note: %w", err)`.
 - Each feature defines sentinel errors (`note.ErrNotFound`) and a
   `ValidationError` string type whose text is safe to show to end users.
@@ -427,11 +442,17 @@ for scheduled work.
 
 ## Logging
 
+- observability.md is the source of truth for the log schema, the
+  metrics, and the performance budgets. This section gives the wiring.
 - `log/slog` only, passed as a `*slog.Logger` constructor/function
-  argument. Build it only with `logging.New(w, level, format)`
+  argument. Build it only with `logging.New(w, level, format, copies...)`
   (`internal/platform/logging`). The logger is context-aware. `cmd/api`
-  picks `logging.Text` in development and `logging.JSON` otherwise; the
-  logging package does not import config.
+  picks the format from `LOG_FORMAT` (text in development, JSON
+  otherwise), adds `service`, `version`, and `env` to each record, writes
+  a JSON copy to `LOG_FILE` when it is set, and counts the warnings and
+  errors with `metrics.CountLogs`. The logging package does not import
+  config.
+- Log each duration as a number: `"duration_ms", logging.Millis(d)`.
 - On request paths, log with the `*Context` methods
   (`logger.ErrorContext(r.Context(), ...)`). The logging handler adds the
   context's correlation attributes to the record: `request_id` (seeded by
@@ -441,13 +462,21 @@ for scheduled work.
   Outside requests (startup, shutdown, CLI), plain `Info`/`Error` is fine.
 - Middleware adds correlation attributes with
   `logging.WithAttrs(ctx, slog.String(...))` — never re-attach them by hand
-  at call sites.
-- SQL traces exist only at `Debug`. The pgx adapter omits arguments and
-  driver error payloads because they can contain private data. Keep SQL
-  parameterized even in debug mode. The HTTP error boundary owns the
-  operational error record. Query traces carry the request context.
+  at call sites. An attribute that is added after the start of a request
+  or a job also reaches its summary record (`logging.Stats`).
+- Each request, job message, and model call writes one summary record
+  with its duration and its queries. Do not log each step of a handler.
+  Use the keys of the log schema in observability.md.
+- The database tracer (`internal/platform/database/tracer.go`) counts
+  each query in the `logging.Stats` of the request or the job, records
+  the query metrics, and writes a `slow query` warning at 100 ms. It logs
+  each query only at `Debug`. It omits arguments and driver error
+  payloads because they can contain private data. Keep SQL parameterized
+  even in debug mode. The HTTP error boundary owns the operational error
+  record. Query traces carry the request context.
 - Levels: `Debug` = high-volume internals (incl. SQL), `Info` = lifecycle +
-  request log, `Warn` = recoverable oddities, `Error` = needs attention.
+  summary records, `Warn` = recoverable oddities and slow operations,
+  `Error` = a person must act.
 
 ## Keep It Denormalized
 
@@ -505,7 +534,8 @@ This template optimizes for readability and agentic editing, not DRY:
     run `go mod tidy`. Do not run it on `tools.mod`: it then adds the
     application modules to `tools.mod`. `go mod verify` checks the module
     cache against `go.sum`.
-- `just ci` runs lint, types, complexity, race tests, and govulncheck.
+- `just ci` runs lint, types, complexity, race tests, the performance
+  budgets (`just budget`, see observability.md), and govulncheck.
   The `tool` directives in `tools.mod` pin the tool versions, and
   `tools.sum` holds their checksums. The justfile runs each tool with
   `go tool -modfile=tools.mod`. Keep tools out of `go.mod`, so the

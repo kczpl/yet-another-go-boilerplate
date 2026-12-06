@@ -15,6 +15,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/chat"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/note"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/triage"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
@@ -53,8 +54,10 @@ const maxRequestBytes = 1 << 20
 // service, then call its Routes below. models serves the model calls; in
 // production it comes from NewModels. A feature gets only the providers
 // that it calls (models.LLM, models.SystemOne, or both), each with its
-// default model from cfg.
-func New(logger *slog.Logger, cfg config.Config, pool *pgxpool.Pool, models Models) http.Handler {
+// default model from cfg. reg gets the request metrics and the model
+// metrics; a nil reg discards them.
+func New(logger *slog.Logger, cfg config.Config, pool *pgxpool.Pool, models Models, reg *metrics.Registry) http.Handler {
+	models = observeModels(models, logger, reg)
 	users := user.NewService(user.NewRepo(pool))
 	notes := note.NewService(note.NewRepo(pool))
 	chats := chat.NewService(models.LLM, cfg.LLMModel)
@@ -83,7 +86,7 @@ func New(logger *slog.Logger, cfg config.Config, pool *pgxpool.Pool, models Mode
 	// (stdlib) is the CSRF guard: it rejects cross-origin non-GET requests
 	// by their Sec-Fetch-Site and Origin headers, so no tokens are
 	// necessary. Do not remove it.
-	var pageHandler http.Handler = pages
+	var pageHandler = web.RecordRoute(pages)
 	pageHandler = sessions.LoadIdentity(logger, pageHandler)
 	pageHandler = http.NewCrossOriginProtection().Handler(pageHandler)
 	pageHandler = web.PageHeaders(pageHandler)
@@ -99,13 +102,13 @@ func New(logger *slog.Logger, cfg config.Config, pool *pgxpool.Pool, models Mode
 
 	// The outer middleware applies to every response, static assets and
 	// error pages included.
-	var handler http.Handler = root
+	var handler = web.RecordRoute(root)
 	handler = http.MaxBytesHandler(handler, maxRequestBytes)
 	// HSTS needs HTTPS. Outside development, a TLS proxy is in front of
 	// the app (see security.md).
 	handler = web.SecureHeaders(handler, !cfg.Development())
 	handler = web.RecoverPanics(logger, handler)
-	handler = web.LogRequests(logger, handler)
+	handler = web.LogRequests(logger, web.NewHTTPMetrics(reg), handler)
 	return handler
 }
 

@@ -336,7 +336,7 @@ func TestRunNeedsAConsumerWithASubscription(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			w := queue.NewWorker(pool, logging.New(io.Discard, slog.LevelInfo, logging.JSON))
+			w := queue.NewWorker(pool, logging.New(io.Discard, slog.LevelInfo, logging.JSON), nil)
 			w.Consumer(tt.queue, tt.consumer).Handle("test.type", time.Minute, noop)
 			if err := w.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "no subscription") {
 				t.Errorf("Run = %v, want a subscription error", err)
@@ -346,7 +346,7 @@ func TestRunNeedsAConsumerWithASubscription(t *testing.T) {
 			}
 		})
 	}
-	if err := queue.NewWorker(nil, nil).Run(t.Context()); err == nil {
+	if err := queue.NewWorker(nil, nil, nil).Run(t.Context()); err == nil {
 		t.Error("Run without consumers succeeded, want an error")
 	}
 }
@@ -384,7 +384,7 @@ func TestRunStopsDuringTheStartupCheck(t *testing.T) {
 
 func TestRegistrationRejectsBadValues(t *testing.T) {
 	t.Parallel()
-	newW := func() *queue.Worker { return queue.NewWorker(nil, nil) }
+	newW := func() *queue.Worker { return queue.NewWorker(nil, nil, nil) }
 	withHandler := func() *queue.Worker {
 		w := newW()
 		w.Consumer(testQueue, testConsumer).Handle("test.type", time.Minute, noop)

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
 const (
@@ -68,6 +70,7 @@ var (
 type Worker struct {
 	db        *pgxpool.Pool
 	logger    *slog.Logger
+	metrics   workerMetrics
 	consumers []*Consumer
 	schedules []*schedule
 
@@ -101,11 +104,22 @@ type schedule struct {
 	last time.Time
 }
 
-// NewWorker returns a worker without consumers.
-func NewWorker(db *pgxpool.Pool, logger *slog.Logger) *Worker {
+// workerMetrics holds the metrics of the message results.
+type workerMetrics struct {
+	messages *metrics.Counter
+	duration *metrics.Histogram
+}
+
+// NewWorker returns a worker without consumers. It records the message
+// metrics in reg; a nil reg discards them.
+func NewWorker(db *pgxpool.Pool, logger *slog.Logger, reg *metrics.Registry) *Worker {
 	return &Worker{
-		db:      db,
-		logger:  logger,
+		db:     db,
+		logger: logger,
+		metrics: workerMetrics{
+			messages: reg.Counter("queue_messages_total", "Number of handled messages by queue, type, and outcome (done, retry, dead).", "queue", "type", "outcome"),
+			duration: reg.Histogram("queue_message_duration_seconds", "Duration of the handler runs by queue and type.", metrics.DurationBuckets(), "queue", "type"),
+		},
 		now:     time.Now,
 		grace:   shutdownGrace,
 		tick:    tickInterval,

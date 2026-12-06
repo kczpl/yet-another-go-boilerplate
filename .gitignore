@@ -9,6 +9,11 @@ dist/
 # Test artifacts
 *.out
 coverage.html
+perf/results.json
+perf/report.md
+
+# The JSON logs of `just app` and `just worker`
+.logs/
 
 # Editors / OS
 .DS_Store

@@ -3,8 +3,9 @@
 A minimal, feature-based Go web service template: stdlib `net/http`,
 PostgreSQL through pgx, server-rendered HTML with vendored htmx, embedded
 SQL migrations, background jobs on PgQue (a queue in PostgreSQL that a
-migration installs), `log/slog`, and tests against a real database. There are
-no frameworks, no ORM, and no DI container: `internal/app` wires
+migration installs), `log/slog` with one log schema, Prometheus metrics on
+the standard library, performance budgets, and tests against a real
+database. There are no frameworks, no ORM, and no DI container: `internal/app` wires
 everything explicitly.
 
 This branch (`main`) is the PostgreSQL template. The `sqlite` branch has
@@ -56,6 +57,12 @@ the details.
   [core.md, database.md]
 - Never log a key, a password, a token, a prompt, a state, or an answer.
   [security.md]
+- An error is never silent: return it to a boundary that logs it. Log
+  with the keys of the log schema and each duration as `*_ms` with
+  `logging.Millis`. [observability.md]
+- Keep each value of `perf/budgets.json` below its ceiling. Raise a
+  ceiling only on purpose, in the same commit, with the reason.
+  [observability.md]
 - Tests never call a live model and never mock the database. [testing.md]
 - Do not add a `CLAUDE.md` or a `.claude/` directory. Claude Code then
   reads `CLAUDE.md` instead of this file.
@@ -80,12 +87,15 @@ the details.
 | Add a rate limit | security.md "Rate Limits" | `internal/app/app.go` |
 | Write or fix tests | testing.md | `internal/app/client_test.go`, `internal/note/service_test.go` |
 | Touch sessions, passwords, headers, CSRF | security.md | `internal/auth/`, `internal/user/password.go` |
+| Debug an error or a slow request | observability.md "Debug a Problem" | `just errors`, `just trace <id>`, `just slow`, `just metrics` |
+| Add a log record or a metric | observability.md | `internal/platform/logging/`, `internal/platform/metrics/` |
+| A budget fails, or a feature adds a hot page | observability.md "Performance Budgets" | `perf/budgets.json`, `internal/app/budget_test.go` |
 | Design a new package or an exported API | `.agents/skills/go/SKILL.md` | the local rules win where they differ |
 | Review a design before a larger change | `.agents/skills/go-spec-reviewer/SKILL.md` | a new feature, provider, or cross-feature interface |
 
 ## Rules & Skills
 
-The `@` lines below import all six rules, so Claude Code loads them
+The `@` lines below import all seven rules, so Claude Code loads them
 together with this file. An agent that does not expand `@` imports must
 read the relevant rule before it edits code. The `paths:` frontmatter of a
 rule lists the files that the rule covers.
@@ -96,6 +106,7 @@ rule lists the files that the rule covers.
 - @.agents/rules/database.md — repositories, SQL, keyset pages, transactions, timeouts, migrations
 - @.agents/rules/testing.md — a real database per test, the test helpers, what to test where, the checks
 - @.agents/rules/security.md — sessions, passwords, input, headers, rate limits, the production checklist
+- @.agents/rules/observability.md — the log schema, errors that are never silent, metrics, debugging, the performance budgets
 
 Agents do not discover the skills in `.agents/skills/` automatically. Read
 a skill file when the table above points to it.
@@ -114,6 +125,9 @@ A task is done only when all these checks pass:
 5. `just test` — needs Docker. It starts `postgres-test` on port 5433.
    When that port is busy, set `POSTGRES_TEST_PORT`. The tests run in a
    random order; `just test -shuffle=<seed>` repeats a failed order.
+6. `just budget` — the performance budgets. Each value must stay below
+   its ceiling in `perf/budgets.json`. Put the report in the pull request
+   when a value changes.
 
 `just ci` runs all of these plus govulncheck. When a template, `style.css`, or an
 htmx flow changes, also check the page in a browser, in the light and the
@@ -178,12 +192,15 @@ Job life cycle: one message in a PgQue queue (the `pgque` schema). Only
 
 ```
 cmd/api/          main, run(), subcommands (migrate, adduser, worker), debug listener
+                  (/metrics, pprof, expvar)
 migrations/       embedded SQL, append-only; *_install_pgque.sql is vendored
+perf/             budgets.json (ceilings), baseline.json (accepted values)
 internal/
   platform/       shared infrastructure; imports no feature
     config/       Config, Load(getenv), Validate
     database/     pgx pool + migrator
-    logging/      slog + context-carried log attributes
+    logging/      slog, the log schema, context-carried attributes, work stats
+    metrics/      counters, gauges, histograms; the Prometheus text format
     queue/        jobs on PgQue: Send, Worker (Consumer, Handle, Schedule, Run),
                   retries, dead letters, one active worker
     llm/          text models: Provider, Router, Fake; anthropic/ (Claude,
@@ -210,7 +227,13 @@ just app             # API on the host (needs: docker compose up postgres -d)
 just worker          # the background jobs on the host
 just test            # starts postgres-test, runs go test -race -shuffle=on ./...
 just test -run TestNotes   # extra arguments go to go test
-just ci              # lint + types + complexity + test + vulncheck
+just budget          # performance budgets; prints the report table
+just budget-accept   # accept the last budget run as the new baseline
+just ci              # lint + types + complexity + test + budget + vulncheck
+just errors          # WARN and ERROR records of the running app
+just trace <id>      # all records of one request_id or message_id
+just slow 250        # records that took 250 ms or more
+just metrics         # the metrics of the API (just metrics 6061: the worker)
 just fmt / lint / types / complexity / build / migrate
 just makemigration create_toys_table
 just theme "#2563eb"                 # new accent color

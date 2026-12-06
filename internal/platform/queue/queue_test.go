@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/queue"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
@@ -57,7 +58,7 @@ func count(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
 // newWorker returns a worker with one consumer on testQueue. The worker
 // ticks and retries the worker lock every 10 ms.
 func newWorker(pool *pgxpool.Pool, logs io.Writer) (*queue.Worker, *queue.Consumer) {
-	w := queue.NewWorker(pool, logging.New(logs, slog.LevelInfo, logging.JSON))
+	w := queue.NewWorker(pool, logging.New(logs, slog.LevelInfo, logging.JSON), nil)
 	queue.SetIntervals(w, 10*time.Millisecond, 10*time.Millisecond)
 	return w, w.Consumer(testQueue, testConsumer)
 }
@@ -525,5 +526,35 @@ func TestBatchThatNeverFinishesEndsInTheDeadLetterQueue(t *testing.T) {
 	runDue(t, w, 1)
 	if got := deadLetters(t, pool); len(got) != 1 || got[0] != "the batch did not finish in 3 runs" {
 		t.Errorf("dead letters = %q, want the batch reason", got)
+	}
+}
+
+// TestResultsHaveMetricsAndQueryCounts checks the message metrics and the
+// summary record of a message: its duration and the queries of its
+// handler.
+func TestResultsHaveMetricsAndQueryCounts(t *testing.T) {
+	t.Parallel()
+	pool := newPool(t)
+	send(t, pool, "test.query", nil)
+	var logs bytes.Buffer
+	reg := metrics.New()
+	w := queue.NewWorker(pool, logging.New(&logs, slog.LevelInfo, logging.JSON), reg)
+	queue.SetIntervals(w, 10*time.Millisecond, 10*time.Millisecond)
+	w.Consumer(testQueue, testConsumer).Handle("test.query", time.Minute, func(ctx context.Context, _ queue.Message) error {
+		_, err := pool.Exec(ctx, "SELECT 1")
+		return err
+	})
+	runDue(t, w, 1)
+
+	if got := reg.Value("queue_messages_total", testQueue, "test.query", "done"); got != 1 {
+		t.Errorf("queue_messages_total = %v, want 1", got)
+	}
+	if got := reg.Value("queue_message_duration_seconds", testQueue, "test.query"); got != 1 {
+		t.Errorf("queue_message_duration_seconds count = %v, want 1", got)
+	}
+	for _, want := range []string{`"msg":"message done"`, `"duration_ms":`, `"db_ms":`, `"message_type":"test.query"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the logs have no %s:\n%s", want, logs.String())
+		}
 	}
 }

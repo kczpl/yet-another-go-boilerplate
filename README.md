@@ -55,6 +55,7 @@ Built on two references:
 - [Build a feature](#build-a-feature)
 - [Work with models](#work-with-models)
 - [Background jobs](#background-jobs)
+- [Observability](#observability)
 - [Testing](#testing)
 - [Configuration](#configuration) · [Commands](#commands) · [Conventions](#conventions)
 - [Working with AI agents](#working-with-ai-agents) · [Renaming](#renaming) · [Before production](#before-production)
@@ -660,6 +661,59 @@ To upgrade PgQue, add a migration with the `sql/pgque.sql` file of the
 new release. The file upgrades an install in place. Record the version and
 the checksum in [`docs/third-party.md`](docs/third-party.md).
 
+## Observability
+
+The app tells what it does in logs, metrics, and performance budgets.
+Everything uses the standard library. The details are in
+[`.agents/rules/observability.md`](.agents/rules/observability.md).
+
+**Logs.** Each record is one JSON line with one schema: `service`,
+`version`, `env`, `request_id` or `message_id`, `user_id`, and each
+duration as a number under a key that ends in `_ms`. Each request, each
+job message, and each model call writes one summary record:
+
+```json
+{"level":"INFO","msg":"request","service":"api","route":"GET /notes","status":200,
+ "duration_ms":0.59,"bytes":5120,"db_queries":2,"db_ms":0.41,"request_id":"FFRO…","user_id":"0199…"}
+```
+
+A query of 100 ms or more writes a `slow query` warning with its SQL
+(never its arguments). A request of 1 s or more writes `slow request`. An
+error is never silent: each failed request and job writes an ERROR record
+with its id, and `log_records_total` counts it.
+
+**Metrics.** `/metrics` on the loopback debug listener serves the
+Prometheus text format: requests by route and status, durations, queries,
+the connection pool, the queue, model calls and tokens, log errors, and
+the Go runtime.
+
+**Debug.** `just app` and `just worker` also write JSON logs to `.logs/`
+and serve `/metrics` on `localhost:6060` and `localhost:6061`:
+
+```bash
+just errors        # the WARN and ERROR records, each with its request_id or message_id
+just trace <id>    # all records of one request or one job message
+just slow 100      # everything that took 100 ms or more
+just metrics       # the counters of the API (just metrics 6061: the worker)
+```
+
+**Performance budgets.** `just budget` runs the full app against a real
+database with 10,000 notes and measures the p95 latency, the queries per
+request, and the memory per request of the main pages, the slow queries,
+the WARN and ERROR records, the heap, the binary size, and the assets.
+`perf/budgets.json` sets a ceiling for each value; a value above it fails
+`just ci`. The report compares each value with `perf/baseline.json`:
+
+| Metric | Baseline | This run | Impact | Ceiling | |
+|---|--:|--:|--:|--:|:-:|
+| GET /notes, 10,000 notes: p95 latency | 0.52 ms | 0.49 ms | −0.03 ms (−5.8%) | 5.00 ms | ✅ |
+| GET /notes, 10,000 notes: queries per request | 2 | 2 | 0 | 2 | ✅ |
+| Binary size | 14.3 MiB | 14.3 MiB | 0.0 MiB | 16.0 MiB | ✅ |
+
+The budgets show a coding agent what this project optimizes, and they
+give it a test that it can run. `just budget-accept` stores the values of
+the last run as the new baseline.
+
 ## Testing
 
 ```bash
@@ -736,10 +790,12 @@ stops the startup on a bad value.
 |---|---|---|
 | `ENVIRONMENT` | `production` | `development`, `staging`, or `production`. Unset means production: `DATABASE_URL` is required, the cookie is `Secure`, and HSTS is on. The `just` host recipes default to `development`. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. `debug` also logs every SQL query. |
+| `LOG_FORMAT` | `text` in development, else `json` | `json` or `text`. |
+| `LOG_FILE` | – | Also write each record as a JSON line to this file. It starts empty at each start. `just app` uses `.logs/api.jsonl`. |
 | `HOST` / `PORT` | `localhost` / `8080` | The bind address. The Docker image sets `HOST=0.0.0.0`. |
 | `DATABASE_URL` | – (development: local) | Each connection gets `statement_timeout=5s`; add `?statement_timeout=…` to change it. |
 | `CLIENT_IP_HEADER` | – | The header in which a trusted proxy sends the client address (`X-Forwarded-For`). The rate limits use its last address. Leave it empty without a proxy. |
-| `DEBUG_ADDR` | – | A loopback `host:port` for pprof and expvar (`localhost:6060`). Never expose it. |
+| `DEBUG_ADDR` | – | A loopback `host:port` for `/metrics`, pprof, and expvar (`localhost:6060`). Never expose it. `just app` uses `localhost:6060`, `just worker` uses `WORKER_DEBUG_ADDR` or `localhost:6061`. |
 | `LLM_MODEL` | `fake/echo` | The default text model as `provider/model`. |
 | `SYSTEMONE_MODEL` | `fake/uniform` | The default System One model as `provider/model`. |
 | `ANTHROPIC_API_KEY` | – | Registers the `anthropic` provider. |
@@ -760,12 +816,16 @@ just makemigration create_toys_table  # new migration file (timestamp-named)
 just adduser bob@example.com "Bob"    # create an account, prints the password
 just theme "#2563eb"                  # new accent color in style.css and the favicon
 just vulncheck                        # govulncheck
+just budget / budget-accept           # performance budgets / accept the new baseline
+just errors / trace <id> / slow 250   # read the logs of the running app
+just metrics                          # the metrics of the API (6061: the worker)
 ```
 
 `just ci` runs lint (`go vet`, `go fix -diff`, staticcheck, errcheck,
 exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
 gofmt), types, cognitive complexity (gocognit, at most 10), race tests
-against PostgreSQL in a random order (`-shuffle=on`), and govulncheck.
+against PostgreSQL in a random order (`-shuffle=on`), the performance
+budgets, and govulncheck.
 `.agents/rules/core.md` "Development Checks" explains each analyzer.
 The repository has no CI/CD pipeline, so
 run `just ci` before each commit. `tools.mod` pins the tool versions
@@ -787,6 +847,7 @@ ideas; the rules hold the details.
 | [`database.md`](.agents/rules/database.md) | repositories, SQL, keyset pages, transactions, timeouts, migrations |
 | [`testing.md`](.agents/rules/testing.md) | a real database per test, what to test where, the checks |
 | [`security.md`](.agents/rules/security.md) | sessions, passwords, CSRF, headers, rate limits, the production checklist |
+| [`observability.md`](.agents/rules/observability.md) | the log schema, errors that are never silent, metrics, debugging, the performance budgets |
 
 Third-party code (pgx, PgQue, htmx, the Inter font, the vendored skills) is listed
 in [`docs/third-party.md`](docs/third-party.md).

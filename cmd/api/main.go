@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 	"github.com/kczpl/yet-another-go-boilerplate/migrations"
 )
@@ -37,10 +39,19 @@ func main() {
 
 // command is a subcommand. It runs after the migrations. The process exits
 // when the command returns.
-type command func(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger, stdout io.Writer) error
+type command func(ctx context.Context, e env) error
+
+// env holds what run builds for a command.
+type env struct {
+	cfg    config.Config
+	pool   *pgxpool.Pool
+	logger *slog.Logger
+	reg    *metrics.Registry
+	stdout io.Writer
+}
 
 func run(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer) error {
-	cmd, err := parseCommand(args)
+	name, cmd, err := parseCommand(args)
 	if err != nil {
 		return err
 	}
@@ -51,13 +62,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
-	format := logging.JSON
-	if cfg.Development() {
-		format = logging.Text
+	logger, closeLog, err := newLogger(cfg, name, stdout)
+	if err != nil {
+		return err
 	}
-	logger := logging.New(stdout, cfg.LogLevel, format)
+	defer closeLog()
+	reg := metrics.New()
+	reg.Gauge("build_info", "The version of the binary. The value is always 1.", "service", "version").Set(1, name, logging.Version())
+	logger = metrics.CountLogs(logger, reg)
 
-	pool, err := database.Connect(ctx, cfg.DatabaseURL, logger)
+	pool, err := database.Connect(ctx, cfg.DatabaseURL, logger, reg)
 	if err != nil {
 		return fmt.Errorf("connecting to postgres: %w", err)
 	}
@@ -66,60 +80,93 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	if err := database.Migrate(ctx, pool, migrations.FS); err != nil {
 		return fmt.Errorf("running migrations: %w", err)
 	}
-	if cmd != nil {
-		return cmd(ctx, cfg, pool, logger, stdout)
+	// Only the long-running processes serve the debug listener.
+	if cfg.DebugAddr != "" && (name == "api" || name == "worker") {
+		debugSrv, err := startDebugServer(cfg.DebugAddr, debugHandler(reg), logger)
+		if err != nil {
+			return err
+		}
+		defer debugSrv.Close()
+		logger.Info("debug server started", "addr", cfg.DebugAddr)
 	}
-	return serve(ctx, cfg, logger, pool)
+	return cmd(ctx, env{cfg: cfg, pool: pool, logger: logger, reg: reg, stdout: stdout})
+}
+
+// newLogger builds the logger of the process. Each record has the service
+// (the command name), the version of the binary, and the environment.
+// With LOG_FILE, the logger also writes JSON lines to that file; the
+// returned function closes it.
+func newLogger(cfg config.Config, service string, stdout io.Writer) (*slog.Logger, func(), error) {
+	format := logging.JSON
+	if cfg.LogFormat == "text" {
+		format = logging.Text
+	}
+	var copies []io.Writer
+	closeLog := func() {}
+	if cfg.LogFile != "" {
+		if err := os.MkdirAll(filepath.Dir(cfg.LogFile), 0o750); err != nil {
+			return nil, nil, fmt.Errorf("creating the log directory: %w", err)
+		}
+		f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return nil, nil, fmt.Errorf("opening LOG_FILE: %w", err)
+		}
+		copies = append(copies, f)
+		closeLog = func() { _ = f.Close() }
+	}
+	logger := logging.New(stdout, cfg.LogLevel, format, copies...).With(
+		"service", service, "version", logging.Version(), "env", cfg.Env)
+	return logger, closeLog, nil
 }
 
 // parseCommand checks the command name and the argument count before any
-// configuration or database work. It returns a nil command when args name
-// no subcommand: run then starts the server.
-func parseCommand(args []string) (command, error) {
+// configuration or database work. It returns the name of the service:
+// "api" when args name no subcommand, else the subcommand.
+func parseCommand(args []string) (string, command, error) {
 	if len(args) <= 1 {
-		return nil, nil
+		return "api", func(ctx context.Context, e env) error { return serve(ctx, e) }, nil
 	}
 	switch args[1] {
 	case "migrate":
 		if len(args) != 2 {
-			return nil, errors.New("usage: api migrate")
+			return "", nil, errors.New("usage: api migrate")
 		}
 		// run applies the migrations before every command.
-		return func(_ context.Context, _ config.Config, _ *pgxpool.Pool, logger *slog.Logger, _ io.Writer) error {
-			logger.Info("migrations applied")
+		return "migrate", func(_ context.Context, e env) error {
+			e.logger.Info("migrations applied")
 			return nil
 		}, nil
 	case "adduser":
 		if len(args) != 4 {
-			return nil, errors.New("usage: api adduser <email> <name>")
+			return "", nil, errors.New("usage: api adduser <email> <name>")
 		}
 		email, name := args[2], args[3]
-		return func(ctx context.Context, _ config.Config, pool *pgxpool.Pool, _ *slog.Logger, stdout io.Writer) error {
-			return addUser(ctx, pool, email, name, stdout)
+		return "adduser", func(ctx context.Context, e env) error {
+			return addUser(ctx, e.pool, email, name, e.stdout)
 		}, nil
 	case "worker":
 		if len(args) != 2 {
-			return nil, errors.New("usage: api worker")
+			return "", nil, errors.New("usage: api worker")
 		}
 		// The worker runs the background jobs until a signal stops it.
-		return func(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger, _ io.Writer) error {
-			return app.NewWorker(logger, cfg, pool).Run(ctx)
+		return "worker", func(ctx context.Context, e env) error {
+			return app.NewWorker(e.logger, e.cfg, e.pool, e.reg).Run(ctx)
 		}, nil
 	default:
-		return nil, fmt.Errorf("unknown command %q (expected migrate, adduser, or worker)", args[1])
+		return "", nil, fmt.Errorf("unknown command %q (expected migrate, adduser, or worker)", args[1])
 	}
 }
 
-// serve runs the HTTP server until ctx ends or a listener fails. Then it
+// serve runs the HTTP server until ctx ends or the listener fails. Then it
 // drains the open requests.
-func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) error {
-	models, err := app.NewModels(cfg)
+func serve(ctx context.Context, e env) error {
+	models, err := app.NewModels(e.cfg)
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{
-		Addr:              cfg.Addr(),
-		Handler:           app.New(logger, cfg, pool, models),
+		Addr:              e.cfg.Addr(),
+		Handler:           app.New(e.logger, e.cfg, e.pool, models, e.reg),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -127,18 +174,9 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *pg
 	}
 	defer srv.Close()
 
-	// Each listener sends at most one error.
-	errCh := make(chan error, 2)
-	if cfg.DebugAddr != "" {
-		debugSrv, err := startDebugServer(cfg.DebugAddr, errCh)
-		if err != nil {
-			return err
-		}
-		defer debugSrv.Close()
-		logger.Info("debug server started", "addr", cfg.DebugAddr)
-	}
+	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
-	logger.Info("server started", "addr", srv.Addr, "env", cfg.Env)
+	e.logger.Info("server started", "addr", srv.Addr)
 
 	select {
 	case err := <-errCh:
@@ -150,7 +188,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, pool *pg
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("shutting down: %w", err)
 		}
-		logger.Info("server stopped")
+		e.logger.Info("server stopped")
 		return nil
 	}
 }

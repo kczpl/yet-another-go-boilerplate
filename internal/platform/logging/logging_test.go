@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 )
@@ -72,5 +74,54 @@ func TestPlainLoggingStillWorks(t *testing.T) {
 	line := lastLine(t, &buf)
 	if line["addr"] != ":8080" {
 		t.Errorf("addr = %v, want :8080", line["addr"])
+	}
+}
+
+func TestMillisKeepsMicroseconds(t *testing.T) {
+	t.Parallel()
+	if got := logging.Millis(1234567 * time.Nanosecond); got != 1.234 {
+		t.Errorf("Millis = %v, want 1.234", got)
+	}
+}
+
+func TestStatsCollectQueriesAndLaterAttrs(t *testing.T) {
+	t.Parallel()
+	ctx := logging.WithAttrs(t.Context(), slog.String("request_id", "req-1"))
+	ctx, stats := logging.WithStats(ctx)
+	inner := logging.WithAttrs(ctx, slog.String("user_id", "user-1"))
+	logging.StatsFrom(inner).AddQuery(2 * time.Millisecond)
+	logging.StatsFrom(inner).AddQuery(3 * time.Millisecond)
+	logging.StatsFrom(inner).SetRoute("GET /notes")
+	logging.StatsFrom(inner).SetRoute("/")
+
+	if n, took := stats.Queries(); n != 2 || took != 5*time.Millisecond {
+		t.Errorf("Queries = %d, %s; want 2, 5ms", n, took)
+	}
+	if got := stats.Route(); got != "GET /notes" {
+		t.Errorf("Route = %q, want the first route", got)
+	}
+	// Only the attrs after WithStats reach the summary record. The
+	// context already has request_id.
+	attrs := stats.Attrs()
+	if len(attrs) != 1 || attrs[0].Key != "user_id" {
+		t.Errorf("Attrs = %v, want only user_id", attrs)
+	}
+	// Code outside a request has no Stats. The calls must not fail.
+	logging.StatsFrom(t.Context()).AddQuery(time.Millisecond)
+}
+
+func TestNewWritesAJSONCopy(t *testing.T) {
+	t.Parallel()
+	var terminal, file bytes.Buffer
+	logger := logging.New(&terminal, slog.LevelInfo, logging.Text, &file)
+	ctx := logging.WithAttrs(t.Context(), slog.String("request_id", "req-1"))
+	logger.InfoContext(ctx, "hello", "duration_ms", 1.5)
+
+	if !strings.Contains(terminal.String(), "msg=hello") {
+		t.Errorf("terminal = %q, want text", terminal.String())
+	}
+	line := lastLine(t, &file)
+	if line["msg"] != "hello" || line["request_id"] != "req-1" || line["duration_ms"] != 1.5 {
+		t.Errorf("JSON copy = %v", line)
 	}
 }

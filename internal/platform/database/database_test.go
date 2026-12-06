@@ -7,11 +7,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
 
@@ -39,7 +41,7 @@ func TestQueryLogsOmitPrivateData(t *testing.T) {
 		t.Run(level.String(), func(t *testing.T) {
 			var out logBuffer
 			logger := logging.New(&out, level, logging.JSON)
-			pool, err := database.Connect(t.Context(), base.Config().ConnString(), logger)
+			pool, err := database.Connect(t.Context(), base.Config().ConnString(), logger, nil)
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
 			}
@@ -61,7 +63,7 @@ func TestQueryLogsOmitPrivateData(t *testing.T) {
 					t.Errorf("log contains private value %q", secret)
 				}
 			}
-			if strings.Contains(output, "pgx:") != (level == slog.LevelDebug) {
+			if strings.Contains(output, `"msg":"query"`) != (level == slog.LevelDebug) {
 				t.Errorf("unexpected trace at %s: %s", level, output)
 			}
 			if level == slog.LevelDebug && !strings.Contains(output, "trace-123") {
@@ -99,7 +101,7 @@ func TestConnectSetsStatementTimeout(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pool, err := database.Connect(t.Context(), tt.url, logger)
+			pool, err := database.Connect(t.Context(), tt.url, logger, nil)
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
 			}
@@ -112,5 +114,49 @@ func TestConnectSetsStatementTimeout(t *testing.T) {
 				t.Errorf("statement_timeout = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestTracerWarnsAboutSlowQueries checks the slow query record, the query
+// metrics, and the query count of the logging.Stats of a request.
+func TestTracerWarnsAboutSlowQueries(t *testing.T) {
+	t.Parallel()
+	var out logBuffer
+	logger := logging.New(&out, slog.LevelInfo, logging.JSON)
+	reg := metrics.New()
+	pool, err := database.Connect(t.Context(), testdb.New(t).Config().ConnString(), logger, reg)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	ctx, stats := logging.WithStats(logging.WithAttrs(t.Context(), slog.String("request_id", "req-slow")))
+	if _, err := pool.Exec(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("SELECT 1: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "SELECT pg_sleep(0.15)"); err != nil {
+		t.Fatalf("pg_sleep: %v", err)
+	}
+
+	if n, took := stats.Queries(); n != 2 || took < 150*time.Millisecond {
+		t.Errorf("stats = %d queries in %s, want 2 queries in at least 150ms", n, took)
+	}
+	if got := reg.Value("db_slow_queries_total"); got != 1 {
+		t.Errorf("db_slow_queries_total = %v, want 1", got)
+	}
+	if got := reg.Value("db_query_duration_seconds"); got < 2 {
+		t.Errorf("db_query_duration_seconds count = %v, want at least 2", got)
+	}
+	if got := reg.Value("db_pool_max_conns"); got < 1 {
+		t.Errorf("db_pool_max_conns = %v, want a positive value", got)
+	}
+	output := out.String()
+	for _, want := range []string{`"msg":"slow query"`, `"sql":"SELECT pg_sleep(0.15)"`, `"request_id":"req-slow"`, `"duration_ms":`} {
+		if !strings.Contains(output, want) {
+			t.Errorf("log has no %s:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, `"sql":"SELECT 1"`) {
+		t.Error("a fast query has a record at level INFO")
 	}
 }

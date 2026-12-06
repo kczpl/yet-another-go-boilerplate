@@ -9,7 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/tracelog"
+
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
 // defaultStatementTimeout stops a slow query before it holds a pool
@@ -18,12 +19,16 @@ import (
 const defaultStatementTimeout = "5s"
 
 // Connect opens a pgx pool and pings it. A service that cannot reach its
-// database must not start. Queries are traced into logger at debug level.
+// database must not start. A tracer observes each query: it adds the
+// query to the logging.Stats of the request or the job, records the query
+// metrics in reg, warns about a slow query, and logs each query at debug
+// level. Connect also registers the metrics of the pool in reg. A nil reg
+// discards the metrics.
 //
 // Each connection gets statement_timeout = defaultStatementTimeout. To
 // change it, add statement_timeout to the URL (for example
 // ?statement_timeout=30s). The value 0 disables the limit.
-func Connect(ctx context.Context, url string, logger *slog.Logger) (*pgxpool.Pool, error) {
+func Connect(ctx context.Context, url string, logger *slog.Logger, reg *metrics.Registry) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("parsing database url: %w", err)
@@ -31,12 +36,7 @@ func Connect(ctx context.Context, url string, logger *slog.Logger) (*pgxpool.Poo
 	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
 		cfg.ConnConfig.RuntimeParams["statement_timeout"] = defaultStatementTimeout
 	}
-	if logger.Enabled(ctx, slog.LevelDebug) {
-		cfg.ConnConfig.Tracer = &tracelog.TraceLog{
-			Logger:   queryLogger(logger),
-			LogLevel: tracelog.LogLevelTrace,
-		}
-	}
+	cfg.ConnConfig.Tracer = newTracer(logger, reg)
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -49,22 +49,6 @@ func Connect(ctx context.Context, url string, logger *slog.Logger) (*pgxpool.Poo
 		pool.Close()
 		return nil, fmt.Errorf("pinging database: %w", err)
 	}
-
+	registerPoolMetrics(reg, pool)
 	return pool, nil
-}
-
-// queryLogger adapts pgx tracelog to slog. The request context passes
-// through, so query logs carry request_id and user_id.
-func queryLogger(logger *slog.Logger) tracelog.LoggerFunc {
-	return func(ctx context.Context, _ tracelog.LogLevel, msg string, data map[string]any) {
-		attrs := make([]slog.Attr, 0, len(data))
-		for k, v := range data {
-			// Arguments and driver errors can contain private data.
-			if k == "args" || k == "err" {
-				continue
-			}
-			attrs = append(attrs, slog.Any(k, v))
-		}
-		logger.LogAttrs(ctx, slog.LevelDebug, "pgx: "+msg, attrs...)
-	}
 }

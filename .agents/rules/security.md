@@ -137,8 +137,8 @@ purpose.
 
 ## Debug Listener
 
-- `DEBUG_ADDR` starts pprof and expvar on a second listener
-  (`cmd/api/debug.go`). `Config.Validate` accepts only a loopback address
+- `DEBUG_ADDR` starts `/metrics`, pprof, and expvar on a second listener
+  (`cmd/api/debug.go`) in the API and in the worker. `Config.Validate` accepts only a loopback address
   (`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`). The profiles show memory contents
   and internal state, so never expose this listener through the proxy or a
   published container port. Reach it with `kubectl port-forward` or SSH.
@@ -220,10 +220,13 @@ them before you expose the app publicly:
   stop grace period of at least 15 s. One worker is active; a second
   replica takes over when it stops. Without a worker, PgQue makes no
   ticks, the messages wait, and the expired sessions stay in the table.
-- **Metrics and tracing.** The app has structured logs, probes, and a
-  loopback pprof/expvar listener. Add metrics and tracing as the
-  deployment needs them. Alert on the `message failed; it goes to the
-  dead letter queue` log record (ERROR) or on new rows in
+- **Metrics collection and tracing.** The app has structured logs,
+  probes, and `/metrics`, pprof, and expvar on the loopback debug
+  listener (observability.md). Scrape `/metrics` with an agent next to
+  the process (a sidecar or a node agent), never through the proxy. Add
+  tracing as the deployment needs it. Alert on
+  `log_records_total{level="error"}`, on the `message failed; it goes to the
+  dead letter queue` log record (ERROR), or on new rows in
   `pgque.dead_letter`. Also alert when the `lag` of a consumer
   (`pgque.get_consumer_info()`) grows: no worker is active, or it cannot
   keep up. README "Operate the queue" has the queries.

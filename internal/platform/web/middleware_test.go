@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"encoding/json"
 	"html/template"
 	"io"
 	"log/slog"
@@ -8,8 +9,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 )
 
@@ -30,7 +33,7 @@ func TestRequestLogRecordsFirstFinalStatus(t *testing.T) {
 			t.Parallel()
 			var logs strings.Builder
 			logger := logging.New(&logs, slog.LevelInfo, logging.JSON)
-			h := web.LogRequests(logger, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			h := web.LogRequests(logger, web.NewHTTPMetrics(nil), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				tt.first(w)
 				w.WriteHeader(http.StatusInternalServerError)
 			}))
@@ -112,7 +115,7 @@ func TestRequestLogSkipsProbes(t *testing.T) {
 	t.Parallel()
 	var logs strings.Builder
 	logger := logging.New(&logs, slog.LevelInfo, logging.JSON)
-	h := web.LogRequests(logger, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	h := web.LogRequests(logger, web.NewHTTPMetrics(nil), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	for _, path := range []string{"/livez", "/readyz", "/login"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -125,5 +128,50 @@ func TestRequestLogSkipsProbes(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), `"path":"/login"`) {
 		t.Errorf("the request log does not contain /login:\n%s", logs.String())
+	}
+}
+
+// TestRequestLogHasTheSchema checks the keys of the request record that
+// agents and the performance budgets read: the route pattern, the
+// numeric duration, the body size, the queries, and the attrs that inner
+// middleware adds. It also checks the request metrics.
+func TestRequestLogHasTheSchema(t *testing.T) {
+	t.Parallel()
+	var logs strings.Builder
+	logger := logging.New(&logs, slog.LevelInfo, logging.JSON)
+	reg := metrics.New()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /notes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		logging.StatsFrom(r.Context()).AddQuery(2 * time.Millisecond)
+		_ = logging.WithAttrs(r.Context(), slog.String("user_id", "user-1"))
+		_, _ = io.WriteString(w, "hello")
+	})
+	h := web.LogRequests(logger, web.NewHTTPMetrics(reg), web.RecordRoute(mux))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/notes/42", nil))
+
+	var line map[string]any
+	if err := json.Unmarshal([]byte(logs.String()), &line); err != nil {
+		t.Fatalf("parsing %q: %v", logs.String(), err)
+	}
+	want := map[string]any{
+		"msg": "request", "method": "GET", "route": "GET /notes/{id}", "path": "/notes/42",
+		"status": 200.0, "bytes": 5.0, "db_queries": 1.0, "db_ms": 2.0, "user_id": "user-1",
+	}
+	for k, v := range want {
+		if line[k] != v {
+			t.Errorf("%s = %v, want %v", k, line[k], v)
+		}
+	}
+	if _, ok := line["duration_ms"].(float64); !ok {
+		t.Errorf("duration_ms = %v, want a number", line["duration_ms"])
+	}
+	if _, ok := line["request_id"].(string); !ok {
+		t.Error("the record has no request_id")
+	}
+	if got := reg.Value("http_requests_total", "GET /notes/{id}", "200"); got != 1 {
+		t.Errorf("http_requests_total = %v, want 1", got)
+	}
+	if got := reg.Value("http_request_duration_seconds", "GET /notes/{id}"); got != 1 {
+		t.Errorf("http_request_duration_seconds count = %v, want 1", got)
 	}
 }
