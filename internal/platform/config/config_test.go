@@ -266,3 +266,29 @@ func TestValidateLocalLLMURL(t *testing.T) {
 		})
 	}
 }
+func TestLogFormat(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		env     map[string]string
+		want    string
+		wantErr bool
+	}{
+		{"production default", map[string]string{"DATABASE_PATH": "/data/app.db"}, "json", false},
+		{"development default", map[string]string{"ENVIRONMENT": "development"}, "text", false},
+		{"explicit json in development", map[string]string{"ENVIRONMENT": "development", "LOG_FORMAT": "json"}, "json", false},
+		{"unknown format", map[string]string{"ENVIRONMENT": "development", "LOG_FORMAT": "yaml"}, "yaml", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Load(getenvFrom(tt.env))
+			if cfg.LogFormat != tt.want {
+				t.Errorf("LogFormat = %q, want %q", cfg.LogFormat, tt.want)
+			}
+			if err := cfg.Validate(); (err != nil) != tt.wantErr {
+				t.Errorf("Validate = %v, want an error: %v", err, tt.wantErr)
+			}
+		})
+	}
+}

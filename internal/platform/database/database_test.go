@@ -4,13 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
 
@@ -50,7 +55,7 @@ func TestOpenCreatesPrivateFiles(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "new", "dir")
 	path := filepath.Join(dir, "app.db")
-	db, err := database.Open(t.Context(), path)
+	db, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -66,7 +71,7 @@ func TestOpenCreatesPrivateFiles(t *testing.T) {
 func TestOpenRejectsABadPath(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"", ":memory:", "file:app.db", filepath.Join(t.TempDir(), "app.db?mode=ro")} {
-		if db, err := database.Open(t.Context(), path); err == nil {
+		if db, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil); err == nil {
 			_ = db.Close()
 			t.Errorf("Open(%q) succeeded, want an error", path)
 		}
@@ -249,7 +254,7 @@ func TestBackupWritesAPrivateCopy(t *testing.T) {
 		t.Fatalf("Backup: %v", err)
 	}
 	wantMode(t, path, 0o600)
-	copied, err := database.Open(t.Context(), path)
+	copied, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("opening the backup: %v", err)
 	}
@@ -310,4 +315,101 @@ func count(t *testing.T, db *sql.DB, query string, args ...any) int {
 		t.Fatalf("query %q: %v", query, err)
 	}
 	return n
+}
+
+type logBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.String()
+}
+
+// TestTracerWarnsAboutAWaitForTheWriteLock checks the tracer on the most
+// common slow part of SQLite: a transaction waits at BEGIN IMMEDIATE while
+// another transaction holds the write lock. It also checks the query
+// metrics and the query count of the logging.Stats of a request.
+func TestTracerWarnsAboutAWaitForTheWriteLock(t *testing.T) {
+	t.Parallel()
+	var out logBuffer
+	reg := metrics.New()
+	path := filepath.Join(t.TempDir(), "test.db")
+	testdb.NewAt(t, path)
+	db, err := database.Open(t.Context(), path, logging.New(&out, slog.LevelInfo, logging.JSON), reg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	holder, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	release := time.AfterFunc(150*time.Millisecond, func() { _ = holder.Rollback() })
+	defer release.Stop()
+
+	ctx, stats := logging.WithStats(logging.WithAttrs(t.Context(), slog.String("request_id", "req-slow")))
+	err = database.WithTx(ctx, db, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "SELECT 1")
+		return err
+	})
+	if err != nil {
+		t.Fatalf("WithTx: %v", err)
+	}
+
+	if n, took := stats.Queries(); n != 2 || took < 100*time.Millisecond {
+		t.Errorf("stats = %d queries in %s, want BEGIN and SELECT in at least 100ms", n, took)
+	}
+	if got := reg.Value("db_slow_queries_total"); got != 1 {
+		t.Errorf("db_slow_queries_total = %v, want 1", got)
+	}
+	if got := reg.Value("db_pool_max_conns"); got < 1 {
+		t.Errorf("db_pool_max_conns = %v, want a positive value", got)
+	}
+	output := out.String()
+	for _, want := range []string{`"msg":"slow query"`, `"sql":"BEGIN IMMEDIATE"`, `"request_id":"req-slow"`, `"duration_ms":`} {
+		if !strings.Contains(output, want) {
+			t.Errorf("log has no %s:\n%s", want, output)
+		}
+	}
+	if strings.Contains(output, `"sql":"SELECT 1"`) {
+		t.Error("a fast query has a record at level INFO")
+	}
+}
+
+// TestQueryLogsOmitPrivateData checks that the debug record of a query has
+// its SQL text and its request id, but never its arguments.
+func TestQueryLogsOmitPrivateData(t *testing.T) {
+	t.Parallel()
+	var out logBuffer
+	path := filepath.Join(t.TempDir(), "test.db")
+	testdb.NewAt(t, path)
+	db, err := database.Open(t.Context(), path, logging.New(&out, slog.LevelDebug, logging.JSON), nil)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ctx := logging.WithAttrs(t.Context(), slog.String("request_id", "trace-123"))
+	if _, err := db.ExecContext(ctx, "SELECT @secret", sql.Named("secret", "private-value")); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	output := out.String()
+	if strings.Contains(output, "private-value") {
+		t.Errorf("the log contains an argument:\n%s", output)
+	}
+	for _, want := range []string{`"msg":"query"`, `"sql":"SELECT @secret"`, `"request_id":"trace-123"`} {
+		if !strings.Contains(output, want) {
+			t.Errorf("log has no %s:\n%s", want, output)
+		}
+	}
 }

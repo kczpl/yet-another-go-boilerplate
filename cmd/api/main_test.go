@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -91,7 +92,7 @@ func TestRunMigrateCreatesTheSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Glob: %v", err)
 	}
-	db, err := database.Open(t.Context(), path)
+	db, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -128,7 +129,7 @@ func TestRunBackupCopiesTheDatabase(t *testing.T) {
 func TestRunBackupDoesNotMigrate(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "app.db")
-	db, err := database.Open(t.Context(), path)
+	db, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

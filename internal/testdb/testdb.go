@@ -8,6 +8,7 @@ package testdb
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func NewAt(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	db, err := database.Open(ctx, path)
+	db, err := database.Open(ctx, path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("opening test database: %v", err)
 	}

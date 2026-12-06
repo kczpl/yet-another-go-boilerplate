@@ -137,7 +137,7 @@ purpose.
 
 ## Debug Listener
 
-- `DEBUG_ADDR` starts pprof and expvar on a second listener
+- `DEBUG_ADDR` starts `/metrics`, pprof, and expvar on a second listener
   (`cmd/api/debug.go`). `Config.Validate` accepts only a loopback address
   (`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`). The profiles show memory contents
   and internal state, so never expose this listener through the proxy or a
@@ -235,10 +235,13 @@ them before you expose the app publicly:
   Give the process at least 15 s to stop (`stop_grace_period` in
   `docker-compose.yml`, `TimeoutStopSec` in a systemd unit), so a running
   job can finish.
-- **Metrics and tracing.** The app has structured logs, probes, and a
-  loopback pprof/expvar listener. Add metrics and tracing as the
-  deployment needs them. Alert on the `message failed; it goes to the
-  dead letter queue` log record (ERROR) or on new dead letters in
+- **Metrics collection and tracing.** The app has structured logs,
+  probes, and `/metrics`, pprof, and expvar on the loopback debug
+  listener (observability.md). Scrape `/metrics` with an agent on the
+  same host, never through the proxy. Add tracing as the deployment needs
+  it. Alert on `log_records_total{level="error"}`, on the `message
+  failed; it goes to the dead letter queue` log record (ERROR), or on new
+  dead letters in
   `queue_messages`. Also alert when the count of due messages grows: the
   worker cannot keep up. README "Operate the queue" has the queries.
 - **Scheduled backups.** Run `api backup` from cron or a systemd timer,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,7 +21,7 @@ func TestMigrateConcurrentAndLateFiles(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "test.db")
 	db := testdb.NewAt(t, path)
-	other, err := database.Open(t.Context(), path)
+	other, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
