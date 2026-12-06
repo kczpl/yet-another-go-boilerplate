@@ -192,9 +192,16 @@ func (w *Worker) runDue(ctx, handlerCtx context.Context) (int, error) {
 	lease := w.lease()
 	handled := 0
 	for ctx.Err() == nil {
-		msg, found, err := claim(ctx, w.db, w.now(), lease)
-		if err != nil || !found {
-			return handled, err
+		// The end of ctx does not stop a claim: a stopped claim can commit
+		// and still return an error, and the message then waits for its
+		// lease. A claim that runs at the stop runs its message in the
+		// grace period. The busy timeout limits the wait for the lock.
+		msg, found, err := claim(context.WithoutCancel(ctx), w.db, w.now(), lease)
+		if err != nil {
+			return handled, fmt.Errorf("claiming a message: %w", err)
+		}
+		if !found {
+			return handled, nil
 		}
 		handled++
 		if err := w.handle(handlerCtx, msg); err != nil {
@@ -306,7 +313,9 @@ func (w *Worker) maintain(ctx context.Context) error {
 }
 
 // drain waits for the loop. When the grace period ends first, it ends the
-// handler context and waits a short time more.
+// handler context and waits a short time more. Then the loop can still
+// run: a handler ignores its context, or the write of the result waits
+// for the write lock.
 func (w *Worker) drain(done <-chan struct{}, stopHandlers context.CancelFunc) {
 	select {
 	case <-done:
@@ -318,7 +327,7 @@ func (w *Worker) drain(done <-chan struct{}, stopHandlers context.CancelFunc) {
 	case <-done:
 		w.logger.Info("worker ended the running handler after the grace period")
 	case <-time.After(shutdownHardLimit):
-		w.logger.Error("a handler ignored the end of its context")
+		w.logger.Error("the worker did not stop in time")
 	}
 }
 
@@ -356,6 +365,7 @@ func (w *Worker) logError(ctx context.Context, msg string, err error) {
 
 // backoff returns the delay before the next run after retries failed
 // runs: 15s, 30s, 1m, and so on up to 1h, plus up to 25% random jitter.
+// The 10 retries wait about 3 hours in total.
 // The jitter spreads the retries of messages that failed together.
 func backoff(retries int) time.Duration {
 	d := min(15*time.Second<<min(max(retries, 0), 10), time.Hour)

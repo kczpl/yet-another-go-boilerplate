@@ -1,17 +1,27 @@
 package user_test
 
 import (
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 )
 
 func newService(t *testing.T) *user.Service {
 	t.Helper()
-	return user.NewService(user.NewRepo(testdb.New(t)))
+	svc, _ := newServiceWithDB(t)
+	return svc
+}
+
+func newServiceWithDB(t *testing.T) (*user.Service, *sql.DB) {
+	t.Helper()
+	db := testdb.New(t)
+	return user.NewService(user.NewRepo(db)), db
 }
 
 func TestRegisterNormalizesInput(t *testing.T) {
@@ -110,11 +120,18 @@ func TestAuthenticate(t *testing.T) {
 
 func TestUpdateProfile(t *testing.T) {
 	t.Parallel()
-	svc := newService(t)
+	svc, db := newServiceWithDB(t)
 
 	u, err := svc.Register(t.Context(), "bob@example.com", "Bob", "s3cret-pass")
 	if err != nil {
 		t.Fatalf("Register: %v", err)
+	}
+	// The clock has milliseconds, so the insert and the update can get the
+	// same time. Move the insert time back.
+	u.UpdatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.ExecContext(t.Context(), "UPDATE users SET updated_at = ? WHERE id = ?",
+		database.FormatTime(u.UpdatedAt), u.ID); err != nil {
+		t.Fatalf("moving updated_at back: %v", err)
 	}
 
 	updated, err := svc.UpdateProfile(t.Context(), u.ID, "robert@example.com", "Robert")

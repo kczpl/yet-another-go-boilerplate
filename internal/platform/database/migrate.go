@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
-	"time"
 )
 
 // Migrate applies each new *.sql file from fsys in lexical order, one
@@ -40,8 +39,8 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
 		return fmt.Errorf("turning foreign keys off: %w", err)
 	}
-	// Register the restore after the Close, so it runs before the Close.
-	defer restoreForeignKeys(conn)
+	// Register the discard after the Close, so it runs before the Close.
+	defer discard(conn)
 
 	if _, err := conn.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -102,13 +101,10 @@ func checkForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	return fmt.Errorf("a row of %s refers to a missing row of %s", table, parent)
 }
 
-// restoreForeignKeys turns foreign keys on again before the connection
-// goes back to the pool. When that fails, it discards the connection, so
-// the pool never gives out a connection without foreign keys.
-func restoreForeignKeys(conn *sql.Conn) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
-		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-	}
+// discard closes conn and keeps it out of the pool, because it has
+// foreign keys off. A pragma cannot turn them on again in all cases: when
+// ctx ends, database/sql rolls back the open transaction in another
+// goroutine, and SQLite ignores the pragma inside a transaction.
+func discard(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 }

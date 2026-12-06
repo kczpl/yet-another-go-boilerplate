@@ -203,12 +203,21 @@ driver: it is pure Go, so the build needs no C compiler
 ## Backups
 
 - `api backup <file>` (`just backup <file>`) writes a consistent copy of
-  the database to a new file with `VACUUM INTO`. The server can run and
-  write at the same time. The command fails when the file exists.
+  the database to a new file with `VACUUM INTO` (`database.Backup`). The
+  server can run and write at the same time. The command fails when the
+  file exists. The copy has the mode `0600`, and `Backup` calls fsync on
+  it. A failed backup removes its file, so a retry can use the same name.
+- `backup` does not apply the migrations. The binary of a new release
+  can copy the database of the old release before the deploy.
 - Never copy the live file with `cp`: the last commits can be in
   `app.db-wal`, and a copy during a write can be broken.
 - Run the backup from cron or a systemd timer, and move the copy off the
-  host.
+  host. README "Back up and restore the database" has the Docker
+  commands.
+- To restore a copy, stop the app, copy the backup over the database
+  file, delete the `-wal` and `-shm` files next to it, and start the app.
+  An old WAL file can damage the restored file. Test a restore before
+  you depend on the backups.
 
 ## Migrations
 

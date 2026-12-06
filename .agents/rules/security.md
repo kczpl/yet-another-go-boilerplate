@@ -81,7 +81,7 @@ purpose.
   data.
 - Streamed model text reaches the page only as text: `append(string)` or
   `textContent` in `static/app.js`. Never use `innerHTML` for it.
-- Validate path-parameter ids with `isUUID` before a uuid cast; treat
+- Validate path-parameter ids with `isUUID` before a query; treat
   garbage as not found (see `internal/note/http.go`).
 
 ## Response Headers and Body Limits
@@ -139,7 +139,9 @@ purpose.
   (`cmd/api/debug.go`). `Config.Validate` accepts only a loopback address
   (`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`). The profiles show memory contents
   and internal state, so never expose this listener through the proxy or a
-  published container port. Reach it with `kubectl port-forward` or SSH.
+  published container port. Reach it with an SSH tunnel when the app runs
+  on the host. In a container, only the container can reach its loopback
+  address.
 
 ## Authorization
 
@@ -196,10 +198,14 @@ purpose.
 
 - The SQLite file holds all data: the password hashes, the session
   hashes, and the notes. Only the user of the app may read it.
-  `database.Open` creates a missing directory with the mode `0700`. The
-  Docker image runs as the nonroot user (uid 65532), which owns `/data`
-  with the mode `0700`. Run the app as its own user on the host too.
-- `api backup` writes a full copy. Protect each backup like the file.
+  `database.Open` creates a missing file with the mode `0600` and a
+  missing directory with the mode `0700`. SQLite gives the `-wal` and
+  `-shm` files the mode of the file. The Docker image runs as the
+  nonroot user (uid 65532), which owns `/data` with the mode `0700`. Run
+  the app as its own user on the host too.
+- `api backup` writes a full copy with the mode `0600`. Protect each
+  backup like the file. `.gitignore` and `.dockerignore` exclude `data/`
+  and `backups/`.
 - Keep the file on a local disk. A network share can break the file
   locks of SQLite and the file with them.
 

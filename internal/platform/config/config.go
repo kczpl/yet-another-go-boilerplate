@@ -116,8 +116,10 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("DATABASE_PATH is required outside development (set ENVIRONMENT=development for local defaults)"))
 	}
 	// The SQLite driver cuts its connection string at the first "?".
-	if strings.Contains(c.DatabasePath, "?") {
-		errs = append(errs, errors.New(`DATABASE_PATH must not contain "?"`))
+	// SQLite reads ":memory:" and a "file:" URI as special names, not as
+	// a file: each connection of the pool then gets its own database.
+	if p := c.DatabasePath; strings.Contains(p, "?") || p == ":memory:" || strings.HasPrefix(p, "file:") {
+		errs = append(errs, errors.New(`DATABASE_PATH must be a plain file name without "?"`))
 	}
 	switch strings.ToLower(c.logLevelInput) {
 	case "", "debug", "info", "warn", "error":

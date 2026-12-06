@@ -75,13 +75,15 @@ func TestValidateRejectsUnknownEnvironment(t *testing.T) {
 	}
 }
 
-func TestValidateRejectsQuestionMarkInDatabasePath(t *testing.T) {
+func TestValidateRejectsASpecialDatabasePath(t *testing.T) {
 	t.Parallel()
 
-	cfg := config.Load(devEnv(map[string]string{"DATABASE_PATH": "data/app.db?mode=ro"}))
-	err := cfg.Validate()
-	if err == nil || !strings.Contains(err.Error(), "DATABASE_PATH") {
-		t.Fatalf("Validate = %v, want a DATABASE_PATH error", err)
+	for _, path := range []string{"data/app.db?mode=ro", ":memory:", "file:app.db"} {
+		cfg := config.Load(devEnv(map[string]string{"DATABASE_PATH": path}))
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "DATABASE_PATH") {
+			t.Errorf("DATABASE_PATH=%q: Validate = %v, want a DATABASE_PATH error", path, err)
+		}
 	}
 }
 

@@ -10,9 +10,9 @@ RUN mkdir -m 0700 /data
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /bin/app /app
 # The nonroot user (65532) writes the database. An empty named volume at
-# /data gets this owner. A bind mount needs a host directory that 65532
-# can write.
-COPY --from=build --chown=65532:65532 /data /data
+# /data gets this owner and the mode 0700. A bind mount needs a host
+# directory that 65532 can write.
+COPY --from=build --chown=65532:65532 --chmod=0700 /data /data
 # The app listens on localhost by default. A container must listen on all
 # interfaces, or the published port cannot reach it. ENVIRONMENT stays
 # unset, so the image runs as production. Mount a volume at /data, or the

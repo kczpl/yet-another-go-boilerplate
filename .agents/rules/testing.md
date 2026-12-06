@@ -110,10 +110,12 @@ db := testdb.New(t) // private, fully migrated SQLite file in t.TempDir()
   the transaction, a failure retries with the backoff and then becomes a
   dead letter, the log names that result, `Permanent` skips the retries,
   a crashed run runs again after its lease, a crash loop becomes a dead
-  letter, each schedule slot goes out once across two workers, the
-  maintenance purges old dead letters, the logs omit the payload, and a
-  shutdown finishes the message in the grace period or returns it without
-  the cost of a retry.
+  letter, a claim leases the message for the longest handler timeout
+  plus 1 minute, the due messages run in `run_at` order, two handles
+  claim each message once, each schedule slot goes out once across two
+  workers, the maintenance (also in `Run`) purges the dead letters older
+  than 7 days, the logs omit the payload, and a shutdown finishes the
+  message in the grace period or returns it without the cost of a retry.
 - A feature with jobs tests the rules in `service_test.go` and the
   wiring through `app.NewWorker` and `RunDue` in
   `internal/app/worker_test.go`.
@@ -152,12 +154,14 @@ db := testdb.New(t) // private, fully migrated SQLite file in t.TempDir()
   `just test` passes extra arguments safely and disables result caching
   so database tests run on every invocation.
 - `cmd/api/main_test.go` runs `run` as production does: `adduser`,
-  `backup`, the bad arguments, and the server with its worker.
+  `backup` (also without the migrations), the bad arguments, and the
+  server with its worker.
 - Keep the job queue tests (see What to Test Where).
 - Keep migration tests for rollback, parallel calls on two handles, late
   files, cancellation, a table rebuild that keeps the child rows, and a
-  file that breaks a foreign key. Keep the tests of the connection
-  settings and the time text (`database_test.go`). Keep HTTP tests for
+  file that breaks a foreign key; after each one, the pool must enforce
+  foreign keys. Keep the tests of the connection settings, the file
+  modes, the backup, and the time text (`database_test.go`). Keep HTTP tests for
   database failures, the probes, and htmx cache headers.
 - Browser verification complements httptest. HTTP tests cannot detect CSP
   violations or a broken DOM swap. Use a browser when the htmx flow changes.

@@ -49,6 +49,11 @@ Built on two references:
 
 ## Quickstart
 
+You need Go (the version in `go.mod`) and
+[just](https://github.com/casey/just). `just test` runs the race
+detector, which needs a C compiler such as gcc. The queue queries in
+[Operate the queue](#operate-the-queue) need the `sqlite3` CLI.
+
 ```bash
 cp .env.example .env
 just app                             # the server and the jobs in one process; the file is data/app.db
@@ -262,20 +267,47 @@ The data follows these rules:
   applied file. `just makemigration <name>` creates a new file with a
   timestamp prefix.
 
-### Back up the database
+### Back up and restore the database
 
-`just backup <file>` (`api backup <file>` in production) writes a
+`just backup <file>` (`/app backup <file>` in the image) writes a
 consistent copy of the database with `VACUUM INTO`. The app can run and
-write at the same time. The command fails when the file exists. Never
-copy the live file with `cp`: the copy can miss the commits in the WAL
-file, or catch a write in the middle.
+write at the same time. The command does not apply the migrations, so
+the binary of a new release can copy the database of the old one before
+a deploy. It fails when the file exists. Only the owner can read the
+copy (mode 0600). Never copy the live file with `cp`: the copy can miss
+the commits in the WAL file, or catch a write in the middle.
 
-In Docker, write the copy into the volume, then copy it out:
+In Docker, write the copy to a host directory that uid 65532 owns. A
+one-off container opens the volume next to the running app:
 
 ```bash
-docker compose exec api /app backup /data/backup.db
-docker compose cp api:/data/backup.db .
+sudo install -d -o 65532 -g 65532 -m 700 /srv/app-backups
+docker compose run --rm -v /srv/app-backups:/backups api backup "/backups/app-$(date +%F-%H%M).db"
 ```
+
+Run the second command from cron or a systemd timer. Copy the files to
+another machine, and delete the old ones.
+
+To restore a copy, stop the app, copy the backup over the database file,
+delete the `-wal` and `-shm` files next to it, and start the app. An old
+WAL file can damage the restored file. On the host:
+
+```bash
+cp backups/app-2026-12-05.db data/app.db
+rm -f data/app.db-wal data/app.db-shm
+```
+
+The image has no shell, so in Docker a small image does the copy.
+`docker volume ls` shows the name of the volume:
+
+```bash
+docker compose stop api
+docker run --rm -v <project>_app_data:/data -v /srv/app-backups:/backups busybox sh -c \
+  'cp /backups/app-2026-12-05-0300.db /data/app.db && rm -f /data/app.db-wal /data/app.db-shm && chown 65532:65532 /data/app.db'
+docker compose start api
+```
+
+Test a restore before you depend on the backups.
 
 ## Build a feature
 
@@ -552,13 +584,14 @@ wait.
 
 - **Retries.** A handler error runs the message again after a backoff:
   15 s, 30 s, 1 min, and so on, up to 1 hour, plus up to 25 % random
-  jitter. After 5 retries, the message becomes a dead letter with the
+  jitter. After 10 retries (about 3 hours, so a job outlives a short
+  outage of a provider), the message becomes a dead letter with the
   error text in `last_error`. `queue.Permanent(err)` makes it a dead
   letter at once, for example for a bad payload. A panic and a timeout
   count as errors.
 - **A message that never finishes.** Each claim counts a run, also a run
   that a crash stopped (for example, out of memory). A message that did
-  not finish in 6 runs becomes a dead letter, and its handler does not
+  not finish in 11 runs becomes a dead letter, and its handler does not
   run again. So a message that crashes the process cannot stop the queue.
 - **A type without a handler** also retries and then becomes a dead
   letter. Register a handler for each type that the code sends.
@@ -569,7 +602,7 @@ wait.
   keeps the last slot, and an upsert sends each slot once, also after a
   restart. The worker sends the current slot when it starts. It does not
   send the slots that it missed while the process did not run. A failed
-  slot retries with the backoff (about 8 minutes in total with 5
+  slot retries with the backoff (about 3 hours in total with 10
   retries), so with a short interval it can run after the next slot.
 - **Shutdown.** On SIGTERM, the worker takes no new message and gives the
   running handler 10 s. Then it ends the context of the handler. The
@@ -634,8 +667,8 @@ Know these limits before you depend on the queue:
 
 - **A handler must return when its context ends.** Go cannot stop a
   goroutine from the outside. A handler that ignores its context blocks
-  the worker until the process exits. At shutdown, the worker logs `a
-  handler ignored the end of its context` at ERROR.
+  the worker until the process exits. At shutdown, the worker logs `the
+  worker did not stop in time` at ERROR.
 - **Latency.** An idle worker starts a message within about 1 second
   after the commit. A busy worker first runs the messages that are due
   earlier.
@@ -801,7 +834,8 @@ Replace the module path everywhere:
 ```bash
 go mod edit -module github.com/you/your-service
 grep -rl 'github.com/kczpl/yet-another-go-boilerplate' --include='*.go' . \
-  | xargs sed -i '' 's|github.com/kczpl/yet-another-go-boilerplate|github.com/you/your-service|g'
+  | xargs perl -pi -e 's|github.com/kczpl/yet-another-go-boilerplate|github.com/you/your-service|g'
+go mod edit -module github.com/you/your-service tools.mod
 ```
 
 ## Before production
@@ -810,16 +844,35 @@ The template deliberately has no public registration, password reset, or
 generic unit of work. This branch runs as one process on one host:
 
 - **One process on one VPS.** Run one replica only, behind a TLS proxy.
-  Set `CLIENT_IP_HEADER` for that proxy. The login, chat, and triage rate
-  limits count in the memory of the process.
+  The login, chat, and triage rate limits count in the memory of the
+  process.
+- **The compose settings.** In `.env` on the server, set
+  `ENVIRONMENT=production` (a Secure cookie and HSTS) and
+  `CLIENT_IP_HEADER` for the proxy; compose passes both to the app.
+  Without the header, every request comes from the proxy, and all
+  clients share one rate limit. The compose file restarts the app after
+  a crash or a reboot and keeps at most 30 MB of logs.
+- **A TLS proxy.** For example, Caddy on the host gets the certificate
+  and sends `X-Forwarded-For` (set `CLIENT_IP_HEADER=X-Forwarded-For`):
+
+  ```
+  example.com {
+  	reverse_proxy 127.0.0.1:8080
+  }
+  ```
+
+  A proxy must pass the `Host` header unchanged: when a browser sends no
+  `Sec-Fetch-Site`, the CSRF guard compares `Host` with `Origin`.
 - **A local disk.** Keep the database file on a local disk, not on a
   network share: SQLite needs working file locks.
-- **Backups.** Make backups with `api backup <file>` (see [Back up the
-  database](#back-up-the-database)), and copy them to another machine.
+- **Backups.** Make backups with `api backup <file>` (see [Back up and
+  restore the database](#back-up-and-restore-the-database)), copy them to
+  another machine, and test a restore.
 - **Shutdown.** Give the process a stop grace period of at least 15 s, so
   a running job can finish. The compose file sets it.
-- **Probes.** Point a health check at `/livez` (liveness, no database)
-  and `/readyz` (readiness, a database ping).
+- **Probes.** Point an uptime monitor at `/livez` (liveness, no
+  database) through the proxy. `/readyz` pings the connection pool; with
+  SQLite in the process, it fails only when the pool is closed.
 - **Alerts.** Set the alerts from [Operate the queue](#operate-the-queue).
 
 Before a public deployment, work through "Not Included — Add Before

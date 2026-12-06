@@ -2,7 +2,9 @@
 .env
 
 # The SQLite database of development (app.db, app.db-wal, app.db-shm)
+# and the backups: they hold the password hashes.
 /data/
+/backups/
 
 # Binaries and build output
 /app

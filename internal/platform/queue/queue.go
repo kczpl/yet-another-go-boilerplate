@@ -33,8 +33,10 @@ const (
 	// maxErrorBytes caps the error text that a dead letter stores.
 	maxErrorBytes = 2000
 	// maxRetries is the number of retries after the first run. The next
-	// failure makes the message a dead letter.
-	maxRetries = 5
+	// failure makes the message a dead letter. With the backoff, the
+	// retries of a message span about 3 hours, so a job outlives an outage
+	// of a model provider.
+	maxRetries = 10
 )
 
 // DB runs one statement. *sql.DB, *sql.Conn, and *sql.Tx satisfy it, so a
@@ -48,7 +50,7 @@ type DB interface {
 type Message struct {
 	ID   int64
 	Type string
-	// Payload is the JSON object that Send stored.
+	// Payload is the JSON that Send stored.
 	Payload json.RawMessage
 	// Retries counts the earlier runs that failed or did not finish. The
 	// first run has 0.

@@ -344,12 +344,13 @@ service that needs retries, and for scheduled work.
   `run_at` to the end of a lease (the longest handler timeout plus 1
   minute) and counts the run. After a crash, the message becomes due again
   when the lease ends, and the crashed run counts as a failed run. A
-  message that did not finish in 6 runs becomes a dead letter without a
+  message that did not finish in 11 runs becomes a dead letter without a
   handler run, so a message that crashes the process stops in the end.
 - **Errors.** An error runs the message again after a backoff: 15 s,
-  doubled on each retry, up to 1 h, plus up to 25 % jitter. After 5
-  retries, the message becomes a dead letter: the row keeps `dead_at` and
-  `last_error`. The worker deletes a dead letter after 7 days. Wrap an
+  doubled on each retry, up to 1 h, plus up to 25 % jitter. After 10
+  retries (about 3 h in total, so a job outlives a short outage of a
+  provider), the message becomes a dead letter: the row keeps `dead_at`
+  and `last_error`. The worker deletes a dead letter after 7 days. Wrap an
   error that a retry cannot fix with `queue.Permanent` (a bad payload, a
   deleted row): the message becomes a dead letter at once. A panic counts
   as an error. The log and the dead letter get the error text, so keep

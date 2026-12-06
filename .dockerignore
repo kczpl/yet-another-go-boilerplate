@@ -3,6 +3,7 @@
 .agents
 bin
 data
+backups
 *.md
 docker-compose.yml
 Dockerfile

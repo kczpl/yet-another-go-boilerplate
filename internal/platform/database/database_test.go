@@ -1,6 +1,7 @@
 package database_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -45,22 +46,26 @@ func TestOpenSetsThePragmasOnEachConnection(t *testing.T) {
 	}
 }
 
-func TestOpenCreatesTheDirectory(t *testing.T) {
+func TestOpenCreatesPrivateFiles(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "new", "dir", "app.db")
+	dir := filepath.Join(t.TempDir(), "new", "dir")
+	path := filepath.Join(dir, "app.db")
 	db, err := database.Open(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer db.Close()
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("the database file does not exist: %v", err)
+	// A write creates the -wal file.
+	exec(t, db, "CREATE TABLE probe (id INTEGER) STRICT")
+	wantMode(t, dir, 0o700|os.ModeDir)
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		wantMode(t, name, 0o600)
 	}
 }
 
 func TestOpenRejectsABadPath(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"", filepath.Join(t.TempDir(), "app.db?mode=ro")} {
+	for _, path := range []string{"", ":memory:", "file:app.db", filepath.Join(t.TempDir(), "app.db?mode=ro")} {
 		if db, err := database.Open(t.Context(), path); err == nil {
 			_ = db.Close()
 			t.Errorf("Open(%q) succeeded, want an error", path)
@@ -170,6 +175,68 @@ func TestWithTxRollsBackOnError(t *testing.T) {
 	}
 	if n := count(t, db, "SELECT count(*) FROM probe"); n != 1 {
 		t.Fatalf("rows = %d, want 1 after the commit", n)
+	}
+}
+
+func TestBackupWritesAPrivateCopy(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	exec(t, db, "CREATE TABLE probe (id INTEGER) STRICT")
+	exec(t, db, "INSERT INTO probe VALUES (1)")
+	// An existing directory that other users can read, as /var/backups.
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	path := filepath.Join(dir, "backup.db")
+	if err := database.Backup(t.Context(), db, path); err != nil {
+		t.Fatalf("Backup: %v", err)
+	}
+	wantMode(t, path, 0o600)
+	copied, err := database.Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("opening the backup: %v", err)
+	}
+	defer copied.Close()
+	if n := count(t, copied, "SELECT count(*) FROM probe"); n != 1 {
+		t.Fatalf("rows in the backup = %d, want 1", n)
+	}
+
+	// A second backup to the same file fails and keeps the first copy.
+	if err := database.Backup(t.Context(), db, path); err == nil {
+		t.Fatal("a backup over an existing file succeeded")
+	}
+	if n := count(t, copied, "SELECT count(*) FROM probe"); n != 1 {
+		t.Fatalf("rows in the first backup = %d, want 1", n)
+	}
+}
+
+func TestBackupRemovesTheFileAfterAFailure(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	path := filepath.Join(t.TempDir(), "backup.db")
+	if err := database.Backup(ctx, db, path); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Backup = %v, want context cancellation", err)
+	}
+	// The file must not block a retry with the same name.
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the failed backup left its file: %v", err)
+	}
+	if err := database.Backup(t.Context(), db, path); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+func wantMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if got := info.Mode(); got != want {
+		t.Errorf("%s: mode %v, want %v", filepath.Base(path), got, want)
 	}
 }
 

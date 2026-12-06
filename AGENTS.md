@@ -160,11 +160,11 @@ reads and writes `queue_messages` and `queue_schedules`.
   order. A claim is one statement: it moves `run_at` to the end of a
   lease (the longest handler timeout + 1 minute) and counts the run.
 - Done: the row is deleted. Failure: a retry after a backoff (15 s,
-  doubled, up to 1 h, plus jitter). After 5 retries, or for
+  doubled, up to 1 h, plus jitter). After 10 retries (about 3 h), or for
   `queue.Permanent`, the row becomes a dead letter (`dead_at`,
   `last_error`).
 - A crash leaves the claimed row; it is due again when the lease ends.
-  After 6 runs that did not finish, the worker makes it a dead letter
+  After 11 runs that did not finish, the worker makes it a dead letter
   without a handler run.
 - SIGTERM gives a running handler 10 s. A stopped message returns to the
   queue at once, without the cost of a retry.

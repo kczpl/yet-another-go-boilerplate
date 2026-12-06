@@ -7,11 +7,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/queue"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
@@ -134,6 +137,16 @@ func deadLetters(t *testing.T, db *sql.DB) []string {
 	return errs
 }
 
+// runAt returns the run time of the only message.
+func runAt(t *testing.T, db *sql.DB) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := db.QueryRowContext(t.Context(), "SELECT run_at FROM queue_messages").Scan(database.ScanTime(&at)); err != nil {
+		t.Fatalf("reading run_at: %v", err)
+	}
+	return at
+}
+
 func lastError(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	var s string
@@ -228,7 +241,8 @@ func TestSendJoinsTheTransaction(t *testing.T) {
 func TestFailedMessageRetriesWithBackoffThenDies(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
-	c := newClock()
+	// A fixed clock after the send, so the test can read each delay.
+	c := &clock{start: time.Now().Add(time.Second)}
 	var logs logBuffer
 	w := newWorker(db, c, &logs)
 	var seen []int
@@ -245,21 +259,21 @@ func TestFailedMessageRetriesWithBackoffThenDies(t *testing.T) {
 	if !strings.Contains(logs.String(), "message failed; it will retry") {
 		t.Errorf("log has no retry record:\n%s", logs.String())
 	}
-	// The retry waits for its backoff.
-	runDue(t, w, 0)
-	// The longest backoff is 1 hour plus 25 % jitter.
-	for range 5 {
-		c.Add(2 * time.Hour)
+	// Each retry waits for its backoff: 15 s, doubled on each retry, up to
+	// 1 hour, plus up to 25 % jitter.
+	for retry := range 10 {
+		delay := runAt(t, db).Sub(c.Now())
+		base := min(15*time.Second<<retry, time.Hour)
+		// run_at has milliseconds.
+		if delay < base-time.Millisecond || delay >= base+base/4 {
+			t.Fatalf("retry %d waits %v, want %v plus up to 25 %%", retry+1, delay, base)
+		}
+		runDue(t, w, 0)
+		c.Add(delay)
 		runDue(t, w, 1)
 	}
-	want := []int{0, 1, 2, 3, 4, 5}
-	if len(seen) != len(want) {
+	if want := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; !slices.Equal(seen, want) {
 		t.Fatalf("handler saw retries %v, want %v", seen, want)
-	}
-	for i := range want {
-		if seen[i] != want[i] {
-			t.Fatalf("handler saw retries %v, want %v", seen, want)
-		}
 	}
 	if got := deadLetters(t, db); len(got) != 1 || got[0] != "boom" {
 		t.Fatalf("dead letters = %q, want [boom]", got)
@@ -362,13 +376,13 @@ func TestCrashLoopBecomesADeadLetter(t *testing.T) {
 		return nil
 	})
 	id := send(t, db, "test.crash", nil)
-	// Six earlier runs did not finish.
-	exec(t, db, "UPDATE queue_messages SET runs = 6 WHERE id = ?", id)
+	// Eleven earlier runs (the first run and 10 retries) did not finish.
+	exec(t, db, "UPDATE queue_messages SET runs = 11 WHERE id = ?", id)
 	runDue(t, w, 1)
 	if ran {
 		t.Error("the handler ran after the retries were used up")
 	}
-	if got := deadLetters(t, db); len(got) != 1 || got[0] != "the message did not finish in 6 runs" {
+	if got := deadLetters(t, db); len(got) != 1 || got[0] != "the message did not finish in 11 runs" {
 		t.Fatalf("dead letters = %q", got)
 	}
 }
@@ -377,10 +391,11 @@ func TestMaintenancePurgesOldDeadLetters(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
 	w := newWorker(db, newClock(), io.Discard)
+	// A dead letter stays for 7 days.
 	exec(t, db, `
 		INSERT INTO queue_messages (type, payload, dead_at, last_error) VALUES
-			('test.old', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-8 days'), 'boom'),
-			('test.recent', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day'), 'boom')`)
+			('test.old', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days', '-1 minute'), 'boom'),
+			('test.recent', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days', '+1 minute'), 'boom')`)
 	runDue(t, w, 0)
 	var left string
 	if err := db.QueryRowContext(t.Context(), "SELECT group_concat(type) FROM queue_messages").Scan(&left); err != nil {
@@ -388,6 +403,93 @@ func TestMaintenancePurgesOldDeadLetters(t *testing.T) {
 	}
 	if left != "test.recent" {
 		t.Fatalf("messages left = %q, want test.recent", left)
+	}
+}
+
+// TestClaimLeasesTheMessage reads the row while its handler runs. The
+// claim counts the run and moves run_at to the end of the lease: the
+// longest handler timeout plus 1 minute.
+func TestClaimLeasesTheMessage(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	c := &clock{start: time.Now().Add(time.Second)}
+	w := newWorker(db, c, io.Discard)
+	w.Handle("test.short", time.Minute, noop)
+	var runs int
+	var runAt time.Time
+	w.Handle("test.lease", 5*time.Minute, func(ctx context.Context, msg queue.Message) error {
+		return db.QueryRowContext(ctx, "SELECT runs, run_at FROM queue_messages WHERE id = ?", msg.ID).
+			Scan(&runs, database.ScanTime(&runAt))
+	})
+	send(t, db, "test.lease", nil)
+	runDue(t, w, 1)
+	if want := c.Now().Add(6 * time.Minute).Truncate(time.Millisecond); runs != 1 || !runAt.Equal(want) {
+		t.Fatalf("during the run: runs %d, run_at %v; want 1, %v", runs, runAt, want)
+	}
+}
+
+func TestDueMessagesRunInRunAtOrder(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	w := newWorker(db, newClock(), io.Discard)
+	var order []int64
+	w.Handle("test.order", time.Minute, func(_ context.Context, msg queue.Message) error {
+		order = append(order, msg.ID)
+		return nil
+	})
+	// The run times do not follow the ids: neither id order matches.
+	first := send(t, db, "test.order", nil)
+	second := send(t, db, "test.order", nil)
+	third := send(t, db, "test.order", nil)
+	exec(t, db, "UPDATE queue_messages SET run_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 minute') WHERE id = ?", first)
+	exec(t, db, "UPDATE queue_messages SET run_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 minutes') WHERE id = ?", second)
+	runDue(t, w, 3)
+	if want := []int64{second, first, third}; !slices.Equal(order, want) {
+		t.Fatalf("order = %v, want %v: the earlier run_at first", order, want)
+	}
+}
+
+// TestTwoProcessesClaimEachMessageOnce runs two workers on two handles of
+// one file, as two processes do.
+func TestTwoProcessesClaimEachMessageOnce(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "test.db")
+	db := testdb.NewAt(t, path)
+	other, err := database.Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer other.Close()
+	const messages = 100
+	for range messages {
+		send(t, db, "test.once", nil)
+	}
+
+	var mu sync.Mutex
+	runs := map[int64]int{}
+	var wg sync.WaitGroup
+	for _, handle := range []*sql.DB{db, other} {
+		w := newWorker(handle, newClock(), io.Discard)
+		w.Handle("test.once", time.Minute, func(_ context.Context, msg queue.Message) error {
+			mu.Lock()
+			defer mu.Unlock()
+			runs[msg.ID]++
+			return nil
+		})
+		wg.Go(func() {
+			if _, err := w.RunDue(t.Context()); err != nil {
+				t.Errorf("RunDue: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if len(runs) != messages {
+		t.Fatalf("messages that ran = %d, want %d", len(runs), messages)
+	}
+	for id, n := range runs {
+		if n != 1 {
+			t.Fatalf("message %d ran %d times, want 1", id, n)
+		}
 	}
 }
 

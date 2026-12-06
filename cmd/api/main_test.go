@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 )
@@ -81,6 +82,32 @@ func TestRunBackupCopiesTheDatabase(t *testing.T) {
 	// A second backup must not overwrite the first.
 	if err := run(t.Context(), []string{"api", "backup", file}, getenv, io.Discard); err == nil {
 		t.Fatal("backup overwrote an existing file")
+	}
+}
+
+// TestRunBackupDoesNotMigrate runs backup on a database without the
+// schema, as a new release does on the database of the old one.
+func TestRunBackupDoesNotMigrate(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := database.Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	getenv := func(key string) string {
+		if key == "DATABASE_PATH" {
+			return path
+		}
+		return ""
+	}
+	file := filepath.Join(t.TempDir(), "backup.db")
+	if err := run(t.Context(), []string{"api", "backup", file}, getenv, io.Discard); err != nil {
+		t.Fatalf("run backup: %v", err)
+	}
+	var n int
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("tables in the live database = %d, %v; want 0", n, err)
 	}
 }
 

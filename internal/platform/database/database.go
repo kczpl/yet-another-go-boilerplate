@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,9 +34,10 @@ const busyTimeout = 5 * time.Second
 const maxOpenConns = 10
 
 // Open opens the SQLite file at path and pings it. It creates the file and
-// its directory when they do not exist. Only the owner can open a new
-// directory (mode 0700), because the file holds all data. A service that
-// cannot open its database must not start.
+// its directory when they do not exist. Only the owner can read a new file
+// (mode 0600) or open a new directory (mode 0700), because the file holds
+// all data. SQLite gives the -wal and -shm files the mode of the database
+// file. A service that cannot open its database must not start.
 //
 // Each connection uses these settings:
 //   - journal_mode=WAL: readers do not wait for the writer.
@@ -47,12 +49,15 @@ const maxOpenConns = 10
 //   - _txlock=immediate: each transaction takes the write lock at BEGIN,
 //     so two transactions cannot deadlock on a lock upgrade.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
-	// The driver cuts the DSN at the first "?".
-	if path == "" || strings.Contains(path, "?") {
-		return nil, errors.New("the database path must not be empty or contain \"?\"")
+	if err := checkPath(path); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("creating the database directory: %w", err)
+	}
+	// SQLite creates a missing file with the mode 0644.
+	if err := createPrivateFile(path); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("creating the database file: %w", err)
 	}
 	params := url.Values{}
 	params.Add("_txlock", "immediate")
@@ -65,6 +70,9 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
 	db.SetMaxOpenConns(maxOpenConns)
+	// Keep the open connections. A new connection opens the file and runs
+	// the pragmas again.
+	db.SetMaxIdleConns(maxOpenConns)
 
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -73,6 +81,27 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("pinging database: %w", err)
 	}
 	return db, nil
+}
+
+// checkPath returns an error for a path that SQLite does not read as a
+// plain file name. The driver cuts the DSN at the first "?". ":memory:"
+// gives each connection of the pool its own empty database. A "file:"
+// path is a URI with its own parameters.
+func checkPath(path string) error {
+	if path == "" || path == ":memory:" || strings.Contains(path, "?") || strings.HasPrefix(path, "file:") {
+		return fmt.Errorf("the database path %q must be a plain file name without \"?\"", path)
+	}
+	return nil
+}
+
+// createPrivateFile creates an empty file that only the owner can read and
+// write. It fails when the file exists.
+func createPrivateFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // WithTx runs fn in one transaction. It commits when fn returns nil and
@@ -102,19 +131,42 @@ func withTx(ctx context.Context, db txStarter, fn func(tx *sql.Tx) error) error 
 
 // Backup writes a consistent copy of db to a new file at path (VACUUM
 // INTO). The copy is a snapshot: writers do not wait for it, and it does
-// not see their later commits. Backup creates a missing directory and
-// fails when the file exists.
+// not see their later commits. Backup creates a missing directory. It
+// fails when the file exists. Only the owner can read the copy (mode
+// 0600), because it holds all data. A failed backup removes its file.
 func Backup(ctx context.Context, db *sql.DB, path string) error {
-	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("the backup file %s exists", path)
+	if err := checkPath(path); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("creating the backup directory: %w", err)
 	}
+	// VACUUM INTO writes into an empty file and keeps its mode.
+	if err := createPrivateFile(path); err != nil {
+		return fmt.Errorf("creating the backup file: %w", err)
+	}
+	if err := writeBackup(ctx, db, path); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
+}
+
+// writeBackup copies db into the empty file at path. VACUUM INTO does not
+// call fsync, so writeBackup does: after a power loss, a backup that
+// succeeded must be complete.
+func writeBackup(ctx context.Context, db *sql.DB, path string) error {
 	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
 		return fmt.Errorf("writing the backup: %w", err)
 	}
-	return nil
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("opening the backup: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("syncing the backup: %w", err)
+	}
+	return f.Close()
 }
 
 // FormatTime returns t as an SQL argument in TimeLayout. Never pass a

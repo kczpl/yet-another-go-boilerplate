@@ -245,15 +245,19 @@ Progressive enhancement — every flow must work without JavaScript:
   <name>` creates an account with a generated password and prints it once
   to stdout; `backup <file>` writes a consistent copy of the database to
   a new file (see database.md "Backups"). Without a subcommand, `run`
-  serves. Every command applies
-  the migrations first. An unknown subcommand is an error — never fall
+  serves. The server, `migrate`, and `adduser` apply the migrations
+  first. `backup` does not: the binary of a new release must not change
+  the schema under the running server. An unknown subcommand is an error — never fall
   through to serving. Add a subcommand as one more case in
   `parseCommand`.
 - `http.Server` always sets `ReadHeaderTimeout`, `ReadTimeout`,
   `WriteTimeout`, `IdleTimeout`. Graceful shutdown drains with its own
   fresh 10s context.
 - Migrations run on startup (idempotent). Each file takes the write lock
-  of SQLite, so a second process that starts at the same time is safe.
+  of SQLite, so a second process that migrates at the same time is safe.
+  On a new file, start one process first: SQLite can return
+  `SQLITE_BUSY` without a wait when two processes switch a new file to
+  WAL at the same time.
 - `DEBUG_ADDR` starts a second listener with pprof and expvar
   (`cmd/api/debug.go`). `Config.Validate` accepts only a loopback address.
   The listener opens before the main server starts, so a bad address stops

@@ -104,8 +104,8 @@ func handleNoteDelete(svc *Service) web.HandlerE {
 		}
 		identity, _ := auth.IdentityFromContext(r.Context())
 
-		// A malformed id is an unknown note. It never reaches the uuid
-		// cast. ErrNotFound is not an error here: a repeated delete shows
+		// A malformed id is an unknown note. It never reaches the
+		// database. ErrNotFound is not an error here: a repeated delete shows
 		// the same page again (idempotent UX).
 		if id := r.PathValue("id"); isUUID(id) {
 			err := svc.Delete(r.Context(), identity.UserID, id)

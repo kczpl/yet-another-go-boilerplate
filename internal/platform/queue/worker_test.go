@@ -98,6 +98,10 @@ func TestRunHandlesMessagesUntilTheContextEnds(t *testing.T) {
 		done <- msg
 		return nil
 	})
+	// Run starts with the maintenance.
+	exec(t, db, `
+		INSERT INTO queue_messages (type, payload, dead_at, last_error)
+		VALUES ('test.old', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-8 days'), 'boom')`)
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() {
@@ -111,6 +115,9 @@ func TestRunHandlesMessagesUntilTheContextEnds(t *testing.T) {
 	}
 	cancel()
 	<-stopped
+	if n := count(t, db, "SELECT count(*) FROM queue_messages WHERE type = 'test.old'"); n != 0 {
+		t.Errorf("old dead letters = %d, want 0 after the maintenance of Run", n)
+	}
 	for _, want := range []string{"worker started", "message done", "worker stopped"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log does not contain %q:\n%s", want, logs.String())

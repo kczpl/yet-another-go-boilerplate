@@ -93,19 +93,7 @@ func TestMigrateRebuildKeepsTheChildRows(t *testing.T) {
 	if n := count(t, db, "SELECT count(*) FROM notes"); n != 1 {
 		t.Fatalf("notes = %d, want 1: the rebuild deleted the child rows", n)
 	}
-	// Two connections at once, so the check also sees the migration
-	// connection.
-	for range 2 {
-		conn, err := db.Conn(t.Context())
-		if err != nil {
-			t.Fatalf("Conn: %v", err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		var on int
-		if err := conn.QueryRowContext(t.Context(), "PRAGMA foreign_keys").Scan(&on); err != nil || on != 1 {
-			t.Fatalf("foreign_keys = %d, %v; want 1 after Migrate", on, err)
-		}
-	}
+	wantForeignKeysOn(t, db)
 }
 
 func TestMigrateRejectsABrokenForeignKey(t *testing.T) {
@@ -130,12 +118,31 @@ func TestMigrateCancellation(t *testing.T) {
 	if err := database.Migrate(ctx, db, fsys); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context cancellation", err)
 	}
+	wantForeignKeysOn(t, db)
 	// The canceled transaction released the write lock.
 	if err := database.Migrate(t.Context(), db, files); err != nil {
 		t.Fatalf("Migrate after the cancellation: %v", err)
 	}
 	if n := count(t, db, "SELECT count(*) FROM schema_migrations WHERE filename = '9001_cancel.sql'"); n != 1 {
 		t.Fatalf("records = %d, want 1", n)
+	}
+}
+
+// wantForeignKeysOn checks that each connection of the pool enforces
+// foreign keys. It takes 3 connections at once, so the check also sees
+// the connection of the migrator if it went back to the pool.
+func wantForeignKeysOn(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for range 3 {
+		conn, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatalf("Conn: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		var on int
+		if err := conn.QueryRowContext(t.Context(), "PRAGMA foreign_keys").Scan(&on); err != nil || on != 1 {
+			t.Fatalf("foreign_keys = %d, %v; want 1 after Migrate", on, err)
+		}
 	}
 }
 

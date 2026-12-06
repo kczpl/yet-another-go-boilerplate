@@ -34,9 +34,12 @@ func main() {
 	}
 }
 
-// command is a subcommand. It runs after the migrations. The process exits
-// when the command returns.
-type command func(ctx context.Context, db *sql.DB, logger *slog.Logger, stdout io.Writer) error
+// command is a subcommand. The process exits when run returns.
+type command struct {
+	run func(ctx context.Context, db *sql.DB, logger *slog.Logger, stdout io.Writer) error
+	// migrate applies the migrations before run.
+	migrate bool
+}
 
 func run(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer) error {
 	cmd, err := parseCommand(args)
@@ -56,25 +59,40 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	}
 	logger := logging.New(stdout, cfg.LogLevel, format)
 
-	db, err := database.Open(ctx, cfg.DatabasePath)
+	// The server applies the migrations too.
+	db, err := openDatabase(ctx, cfg.DatabasePath, cmd == nil || cmd.migrate)
 	if err != nil {
-		return fmt.Errorf("opening the database: %w", err)
+		return err
 	}
 	defer db.Close()
 
-	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
-		return fmt.Errorf("running migrations: %w", err)
-	}
 	if cmd != nil {
-		return cmd(ctx, db, logger, stdout)
+		return cmd.run(ctx, db, logger, stdout)
 	}
 	return serve(ctx, cfg, logger, db)
+}
+
+// openDatabase opens the database at path. When migrate is true, it also
+// applies the migrations.
+func openDatabase(ctx context.Context, path string, migrate bool) (*sql.DB, error) {
+	db, err := database.Open(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("opening the database: %w", err)
+	}
+	if !migrate {
+		return db, nil
+	}
+	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("running migrations: %w", err)
+	}
+	return db, nil
 }
 
 // parseCommand checks the command name and the argument count before any
 // configuration or database work. It returns a nil command when args name
 // no subcommand: run then starts the server.
-func parseCommand(args []string) (command, error) {
+func parseCommand(args []string) (*command, error) {
 	if len(args) <= 1 {
 		return nil, nil
 	}
@@ -83,27 +101,28 @@ func parseCommand(args []string) (command, error) {
 		if len(args) != 2 {
 			return nil, errors.New("usage: api migrate")
 		}
-		// run applies the migrations before every command.
-		return func(_ context.Context, _ *sql.DB, logger *slog.Logger, _ io.Writer) error {
+		return &command{migrate: true, run: func(_ context.Context, _ *sql.DB, logger *slog.Logger, _ io.Writer) error {
 			logger.Info("migrations applied")
 			return nil
-		}, nil
+		}}, nil
 	case "adduser":
 		if len(args) != 4 {
 			return nil, errors.New("usage: api adduser <email> <name>")
 		}
 		email, name := args[2], args[3]
-		return func(ctx context.Context, db *sql.DB, _ *slog.Logger, stdout io.Writer) error {
+		return &command{migrate: true, run: func(ctx context.Context, db *sql.DB, _ *slog.Logger, stdout io.Writer) error {
 			return addUser(ctx, db, email, name, stdout)
-		}, nil
+		}}, nil
 	case "backup":
 		if len(args) != 3 {
 			return nil, errors.New("usage: api backup <file>")
 		}
 		file := args[2]
-		return func(ctx context.Context, db *sql.DB, logger *slog.Logger, _ io.Writer) error {
+		// A backup copies the database as it is. The binary of a new
+		// release must not change the schema under the running server.
+		return &command{migrate: false, run: func(ctx context.Context, db *sql.DB, logger *slog.Logger, _ io.Writer) error {
 			return backup(ctx, db, logger, file)
-		}, nil
+		}}, nil
 	default:
 		return nil, fmt.Errorf("unknown command %q (expected migrate, adduser, or backup)", args[1])
 	}
@@ -116,6 +135,9 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, db *sql.
 	if err != nil {
 		return err
 	}
+	// NewWorker panics on a bad registration. It must do that before the
+	// server starts.
+	worker := app.NewWorker(logger, cfg, db)
 	srv := &http.Server{
 		Addr:              cfg.Addr(),
 		Handler:           app.New(logger, cfg, db, models),
@@ -146,7 +168,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, db *sql.
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
-		app.NewWorker(logger, cfg, db).Run(workerCtx)
+		worker.Run(workerCtx)
 	}()
 	defer func() {
 		stopWorker()
