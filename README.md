@@ -5,6 +5,7 @@
   <img alt="net/http" src="https://img.shields.io/badge/net%2Fhttp-stdlib-00ADD8?logo=go&logoColor=white">
   <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white">
   <img alt="pgx" src="https://img.shields.io/badge/pgx-v5-336791?logo=postgresql&logoColor=white">
+  <a href="https://github.com/kczpl/yet-another-go-boilerplate/tree/sqlite"><img alt="SQLite variant" src="https://img.shields.io/badge/SQLite-branch%20sqlite-003B57?logo=sqlite&logoColor=white"></a>
   <img alt="htmx" src="https://img.shields.io/badge/htmx-2-3366CC?logoColor=white">
   <img alt="just" src="https://img.shields.io/badge/just-tasks-DE5FE9?logo=just&logoColor=white">
 </p>
