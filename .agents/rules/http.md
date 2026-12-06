@@ -247,7 +247,8 @@ Progressive enhancement — every flow must work without JavaScript:
   a new file (see database.md "Backups"). Without a subcommand, `run`
   serves. The server, `migrate`, and `adduser` apply the migrations
   first. `backup` does not: the binary of a new release must not change
-  the schema under the running server. An unknown subcommand is an error — never fall
+  the schema under the running server. So `backup` also needs an
+  existing database file. An unknown subcommand is an error — never fall
   through to serving. Add a subcommand as one more case in
   `parseCommand`.
 - `http.Server` always sets `ReadHeaderTimeout`, `ReadTimeout`,

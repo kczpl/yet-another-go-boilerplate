@@ -118,7 +118,9 @@ purpose.
 - Behind a reverse proxy, set `CLIENT_IP_HEADER` (for example
   `X-Forwarded-For`). The limiter uses the last address in that header,
   which the proxy adds. Do not set it without a proxy: the client then
-  sends the header and chooses its own key.
+  sends the header and chooses its own key. `docker-compose.yml` sets
+  `X-Forwarded-For` by default, because it opens the port only on
+  127.0.0.1, where only the proxy on the host can connect.
 - The state is in process memory. A restart clears the counters. The table holds at most 100,000 keys. When
   it is full, new clients get 429 until idle keys expire (fail closed).
 - There is no limit per account. Such a limit lets any person lock out any
@@ -216,7 +218,7 @@ them before you expose the app publicly:
 
 - **TLS termination** at a proxy or a load balancer. The app sends HSTS
   and a `Secure` cookie outside development, so it works only over HTTPS.
-  Set `CLIENT_IP_HEADER` for that proxy.
+  Set `CLIENT_IP_HEADER` for that proxy (compose sets `X-Forwarded-For`).
 - **Limits for more than one process.** The login limit is per process.
   The template runs one process. For limits per account, or across a
   restart, move the counters to a shared store (the database or the

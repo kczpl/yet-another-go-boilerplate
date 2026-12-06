@@ -154,7 +154,8 @@ db := testdb.New(t) // private, fully migrated SQLite file in t.TempDir()
   `just test` passes extra arguments safely and disables result caching
   so database tests run on every invocation.
 - `cmd/api/main_test.go` runs `run` as production does: `adduser`,
-  `backup` (also without the migrations), the bad arguments, and the
+  `backup` (also without the migrations and without the database
+  file), the bad arguments, and the
   server with its worker.
 - Keep the job queue tests (see What to Test Where).
 - Keep migration tests for rollback, parallel calls on two handles, late

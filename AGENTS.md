@@ -9,7 +9,10 @@ server and the worker on one host. There are no frameworks, no ORM, and
 no DI container: `internal/app` wires everything explicitly.
 
 This branch (`sqlite`) is the SQLite variant for small projects on one
-server. The `main` branch has the same template on PostgreSQL.
+server. The `main` branch has the same template on PostgreSQL. Do not
+copy a change from one branch to the other without a request. A fix to
+the shared code (HTTP, templates, auth, models) can apply to both
+branches: tell the user.
 
 This file is for coding agents. `README.md` explains the same project to
 people. The rules in `.agents/rules/` are the single source of truth; when

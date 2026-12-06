@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
+	"io/fs"
 	"net"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -108,6 +111,27 @@ func TestRunBackupDoesNotMigrate(t *testing.T) {
 	var n int
 	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_schema").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("tables in the live database = %d, %v; want 0", n, err)
+	}
+}
+
+func TestRunBackupNeedsAnExistingDatabase(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "typo.db")
+	getenv := func(key string) string {
+		if key == "DATABASE_PATH" {
+			return path
+		}
+		return ""
+	}
+	file := filepath.Join(t.TempDir(), "backup.db")
+	err := run(t.Context(), []string{"api", "backup", file}, getenv, io.Discard)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("run backup = %v; want fs.ErrNotExist", err)
+	}
+	for _, p := range []string{path, file} {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("stat %s = %v; want fs.ErrNotExist", p, err)
+		}
 	}
 }
 

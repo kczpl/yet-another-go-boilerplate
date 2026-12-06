@@ -248,6 +248,24 @@ One process opens at most 10 connections. SQLite lets one connection
 write at a time, so keep each transaction short. Never call a model or
 another network service inside a transaction.
 
+The `sqlite3` CLI does not use these settings. Before you change the
+live file by hand, run these two commands in the CLI:
+
+```sql
+.timeout 5000
+PRAGMA foreign_keys = ON;
+```
+
+Without the timeout, a write fails at once when the app holds the write
+lock. Without `foreign_keys`, `DELETE FROM users` keeps the sessions and
+the notes of the user. The image has no shell, so in Docker run the CLI
+in a small image on the volume. SQLite gives a new `-wal` or `-shm` file
+the owner of the database file, also when root runs the CLI:
+
+```bash
+docker run --rm -it -v <project>_app_data:/data alpine sh -c 'apk add -q sqlite && sqlite3 /data/app.db'
+```
+
 The data follows these rules:
 
 - **Timestamps** are `TEXT` in `database.TimeLayout`
@@ -273,7 +291,8 @@ The data follows these rules:
 consistent copy of the database with `VACUUM INTO`. The app can run and
 write at the same time. The command does not apply the migrations, so
 the binary of a new release can copy the database of the old one before
-a deploy. It fails when the file exists. Only the owner can read the
+a deploy. It fails when the file exists, and when the database file at
+`DATABASE_PATH` does not exist. Only the owner can read the
 copy (mode 0600). Never copy the live file with `cp`: the copy can miss
 the commits in the WAL file, or catch a write in the middle.
 
@@ -282,11 +301,21 @@ one-off container opens the volume next to the running app:
 
 ```bash
 sudo install -d -o 65532 -g 65532 -m 700 /srv/app-backups
-docker compose run --rm -v /srv/app-backups:/backups api backup "/backups/app-$(date +%F-%H%M).db"
+docker compose run --rm -T -v /srv/app-backups:/backups api backup "/backups/app-$(date +%F-%H%M).db"
 ```
 
-Run the second command from cron or a systemd timer. Copy the files to
-another machine, and delete the old ones.
+To make a backup each night, add these lines to the crontab of root
+(`sudo crontab -e`). Here `/srv/app` is the project directory. Cron
+reads `%` as a line break, so write `\%`. The second line deletes the
+copies that are older than 14 days:
+
+```
+0 3 * * * cd /srv/app && docker compose run --rm -T -v /srv/app-backups:/backups api backup "/backups/app-$(date +\%F-\%H\%M).db"
+30 3 * * * find /srv/app-backups -name 'app-*.db' -mtime +14 -delete
+```
+
+Copy the files to another machine too: a backup on the same disk does
+not survive the loss of the server.
 
 To restore a copy, stop the app, copy the backup over the database file,
 delete the `-wal` and `-shm` files next to it, and start the app. An old
@@ -636,8 +665,8 @@ these points in mind:
 
 The worker has no metrics endpoint. Read the queue with the `sqlite3` CLI
 on the database file. The two read queries also work on a backup. The
-`UPDATE` must run on the live file. In the CLI, run `.timeout 5000`
-first, so that the `UPDATE` waits for the write lock.
+`UPDATE` must run on the live file: open the CLI as
+[The database](#the-database) shows.
 
 ```sql
 -- The due messages.
@@ -752,11 +781,11 @@ stops the startup on a bad value.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `ENVIRONMENT` | `production` | `development`, `staging`, or `production`. Unset means production: `DATABASE_PATH` is required, the cookie is `Secure`, and HSTS is on. The `just` host recipes default to `development`. |
+| `ENVIRONMENT` | `production` | `development`, `staging`, or `production`. Unset means production: `DATABASE_PATH` is required, the cookie is `Secure`, and HSTS is on. The `just` recipes (also `just compose`) default to `development`. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
 | `HOST` / `PORT` | `localhost` / `8080` | The bind address. The Docker image sets `HOST=0.0.0.0`. |
 | `DATABASE_PATH` | – (development: `data/app.db`) | The path of the SQLite file. The app creates the file and its directory. The path must not contain `?`. The Docker image sets `/data/app.db`. Keep the file on a local disk. |
-| `CLIENT_IP_HEADER` | – | The header in which a trusted proxy sends the client address (`X-Forwarded-For`). The rate limits use its last address. Leave it empty without a proxy. |
+| `CLIENT_IP_HEADER` | – | The header in which a trusted proxy sends the client address (`X-Forwarded-For`). The rate limits use its last address. Leave it empty without a proxy. `docker-compose.yml` sets `X-Forwarded-For`, because it opens the port only on 127.0.0.1. |
 | `DEBUG_ADDR` | – | A loopback `host:port` for pprof and expvar (`localhost:6060`). Never expose it. |
 | `LLM_MODEL` | `fake/echo` | The default text model as `provider/model`. |
 | `SYSTEMONE_MODEL` | `fake/uniform` | The default System One model as `provider/model`. |
@@ -846,14 +875,16 @@ generic unit of work. This branch runs as one process on one host:
 - **One process on one VPS.** Run one replica only, behind a TLS proxy.
   The login, chat, and triage rate limits count in the memory of the
   process.
-- **The compose settings.** In `.env` on the server, set
-  `ENVIRONMENT=production` (a Secure cookie and HSTS) and
-  `CLIENT_IP_HEADER` for the proxy; compose passes both to the app.
-  Without the header, every request comes from the proxy, and all
-  clients share one rate limit. The compose file restarts the app after
-  a crash or a reboot and keeps at most 30 MB of logs.
+- **The compose settings.** Without values in `.env`, compose runs the
+  app as production (a Secure cookie and HSTS) and reads the client
+  address from `X-Forwarded-For`. Its port is open only on 127.0.0.1,
+  so only the proxy on the host can send that header. The compose file
+  restarts the app after a crash or a reboot and keeps at most 30 MB of
+  logs.
 - **A TLS proxy.** For example, Caddy on the host gets the certificate
-  and sends `X-Forwarded-For` (set `CLIENT_IP_HEADER=X-Forwarded-For`):
+  and sends `X-Forwarded-For`. A proxy that does not send it needs
+  `CLIENT_IP_HEADER` with its header, or all clients share one rate
+  limit:
 
   ```
   example.com {
@@ -878,3 +909,36 @@ generic unit of work. This branch runs as one process on one host:
 Before a public deployment, work through "Not Included — Add Before
 Production" in [`.agents/rules/security.md`](.agents/rules/security.md):
 TLS, a model budget, metrics, and backups.
+
+### Deploy an update
+
+On the server, in the project directory:
+
+```bash
+docker compose run --rm -T -v /srv/app-backups:/backups api backup "/backups/app-pre-deploy-$(date +%F-%H%M).db"
+docker image tag <project>-api <project>-api:previous
+git pull
+docker compose up -d --build
+docker compose logs -f api
+```
+
+- The backup runs with the old image, before the new release changes
+  the schema. `docker compose images` shows the image name.
+- The new process applies the migrations at startup. Each file runs in
+  one transaction. A file that fails changes nothing, but the process
+  exits, and the restart policy starts it again in a loop. The log
+  shows the error of the file.
+- To go back, start the previous image:
+
+  ```bash
+  docker image tag <project>-api:previous <project>-api
+  docker compose up -d --no-build
+  ```
+
+  The old release works after a failed migration, because the
+  database did not change. After a good migration, the old release
+  works only when the change keeps the old columns. Otherwise restore
+  the pre-deploy backup: it does not have the writes after the deploy.
+- The build of the SQLite driver needs much memory. In a container with
+  1 CPU and 1 GB, it used all the memory and took 40 s. On a small VPS,
+  add swap, or build the image on another machine.

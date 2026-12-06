@@ -15,8 +15,10 @@ default:
   @just --list
 
 # Start the app in Docker. The SQLite file lives in the app_data volume.
+# Compose defaults to production, so this local recipe uses development
+# when .env and the shell do not set ENVIRONMENT.
 compose:
-  docker compose up --build api
+  ENVIRONMENT="${ENVIRONMENT:-development}" docker compose up --build api
 
 # Run the app on the host: the HTTP server and the background worker in
 # one process. The SQLite file is data/app.db. The host recipes use

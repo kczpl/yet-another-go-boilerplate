@@ -37,7 +37,8 @@ func main() {
 // command is a subcommand. The process exits when run returns.
 type command struct {
 	run func(ctx context.Context, db *sql.DB, logger *slog.Logger, stdout io.Writer) error
-	// migrate applies the migrations before run.
+	// migrate applies the migrations before run. A command without the
+	// migrations needs an existing database file.
 	migrate bool
 }
 
@@ -73,8 +74,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 }
 
 // openDatabase opens the database at path. When migrate is true, it also
-// applies the migrations.
+// applies the migrations. When migrate is false, the file must exist.
 func openDatabase(ctx context.Context, path string, migrate bool) (*sql.DB, error) {
+	if !migrate {
+		// Open creates a missing file. A backup of a new empty file at a
+		// wrong path looks like a good backup.
+		if _, err := os.Stat(path); err != nil {
+			return nil, fmt.Errorf("finding the database: %w", err)
+		}
+	}
 	db, err := database.Open(ctx, path)
 	if err != nil {
 		return nil, fmt.Errorf("opening the database: %w", err)

@@ -165,7 +165,8 @@ the service:
 - An unset `ENVIRONMENT` means production, so a missing variable fails
   closed: `DATABASE_PATH` is then required, the cookie is Secure, and HSTS
   is on. Only development gets local defaults (`data/app.db`). The Docker
-  image sets `DATABASE_PATH=/data/app.db`. The `just` host recipes set
+  image sets `DATABASE_PATH=/data/app.db`. `docker-compose.yml` also
+  defaults to production. The `just` recipes (`just compose` too) set
   `ENVIRONMENT=development` when `.env` does not set it.
 - `Config.Validate` must reject hard misconfiguration (unknown
   `ENVIRONMENT`, unknown `LOG_LEVEL`, missing `DATABASE_PATH` outside

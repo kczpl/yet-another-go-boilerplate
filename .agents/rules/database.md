@@ -152,6 +152,11 @@ driver: it is pure Go, so the build needs no C compiler
   network share: SQLite needs working file locks. A second process on the
   same host is safe (for example `api adduser` while the server runs),
   because the write lock and the queue claim work across processes.
+- The `sqlite3` CLI does not use these settings: it starts with no busy
+  timeout and with `foreign_keys` off. Before a change by hand, run
+  `.timeout 5000` and `PRAGMA foreign_keys = ON;`. Without them, a write
+  fails when the app holds the lock, and `DELETE FROM users` keeps the
+  sessions and the notes of the user.
 
 ## Background Jobs
 
@@ -205,7 +210,8 @@ driver: it is pure Go, so the build needs no C compiler
 - `api backup <file>` (`just backup <file>`) writes a consistent copy of
   the database to a new file with `VACUUM INTO` (`database.Backup`). The
   server can run and write at the same time. The command fails when the
-  file exists. The copy has the mode `0600`, and `Backup` calls fsync on
+  file exists. It also fails when the database file does not exist, so a
+  wrong `DATABASE_PATH` does not give a backup of a new empty file. The copy has the mode `0600`, and `Backup` calls fsync on
   it. A failed backup removes its file, so a retry can use the same name.
 - `backup` does not apply the migrations. The binary of a new release
   can copy the database of the old release before the deploy.
