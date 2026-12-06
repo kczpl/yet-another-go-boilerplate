@@ -7,6 +7,12 @@ migration installs), `log/slog`, and tests against a real database. There are
 no frameworks, no ORM, and no DI container: `internal/app` wires
 everything explicitly.
 
+This branch (`main`) is the PostgreSQL template. The `sqlite` branch has
+the same template on SQLite for small projects on one server. Do not
+copy a change from one branch to the other without a request. A fix to
+the shared code (HTTP, templates, auth, models) can apply to both
+branches: tell the user.
+
 This file is for coding agents. `README.md` explains the same project to
 people. The rules in `.agents/rules/` are the single source of truth; when
 this file and a rule differ, the rule is correct.

@@ -24,6 +24,23 @@ Mistral, xAI, local servers, TypeSafe) calls its API with `net/http` and
 uses no SDK. `go.mod` pins the Go version, and the Dockerfile uses the
 same one.
 
+**Two variants.** This branch (`main`) uses PostgreSQL. The
+[`sqlite`](https://github.com/kczpl/yet-another-go-boilerplate/tree/sqlite)
+branch has the same template on SQLite, for small projects on one
+server. The features, the HTTP layer, the look, and the rules are the
+same.
+
+| | `main` | `sqlite` |
+|---|---|---|
+| Database | a PostgreSQL server, pgx | one file, `modernc.org/sqlite` (pure Go) |
+| Background jobs | PgQue; a separate worker process | a queue table; the worker runs in the server process |
+| Processes | many API and worker replicas | one process on one host |
+| Backups | the tools of PostgreSQL | `api backup <file>` while the app runs |
+| Tests | a PostgreSQL in Docker | a SQLite file per test, no Docker |
+
+Start a project from the SQLite variant with
+`git clone -b sqlite https://github.com/kczpl/yet-another-go-boilerplate.git my-app`.
+
 Built on two references:
 
 - [How I write HTTP services in Go after 13 years](https://grafana.com/blog/how-i-write-http-services-in-go-after-13-years/) (Mat Ryer) — `run()`, handler makers, explicit wiring
