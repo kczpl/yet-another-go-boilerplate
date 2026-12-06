@@ -20,13 +20,45 @@ compose:
 
 # Run the API on the host. Start PostgreSQL first. The host recipes use
 # ENVIRONMENT=development when .env and the shell do not set it, because
-# the app defaults to production.
+# the app defaults to production. The API also writes JSON log lines to
+# .logs/api.jsonl and serves /metrics on localhost:6060.
 app:
-  ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api
+  ENVIRONMENT="${ENVIRONMENT:-development}" LOG_FILE="${LOG_FILE:-.logs/api.jsonl}" DEBUG_ADDR="${DEBUG_ADDR:-localhost:6060}" go run ./cmd/api
 
-# Run the background worker on the host. Start PostgreSQL first.
+# Run the background worker on the host. Start PostgreSQL first. The
+# worker writes .logs/worker.jsonl and serves /metrics on localhost:6061.
 worker:
-  ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api worker
+  ENVIRONMENT="${ENVIRONMENT:-development}" LOG_FILE=.logs/worker.jsonl DEBUG_ADDR="${WORKER_DEBUG_ADDR:-localhost:6061}" go run ./cmd/api worker
+
+# Print the log records of the running app as JSON lines: the files of
+# `just app` and `just worker`, or else the logs of `just compose`.
+logs:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  if compgen -G ".logs/*.jsonl" > /dev/null; then
+    cat .logs/*.jsonl
+  else
+    docker compose logs --no-color --no-log-prefix api worker 2>/dev/null
+  fi
+
+# Show the warnings and the errors. Each record has a request_id or a
+# message_id: pass it to `just trace`.
+errors:
+  @just logs | jq -cR 'fromjson? | select(.level == "WARN" or .level == "ERROR")'
+
+# Show the requests, queries, jobs, and model calls that took at least ms
+# milliseconds.
+slow ms="250":
+  @just logs | jq -cR --argjson ms "$1" 'fromjson? | select((.duration_ms // 0) >= $ms)'
+
+# Show all records of one request (request_id) or one job message
+# (message_id).
+trace id:
+  @just logs | jq -cR --arg id "$1" 'fromjson? | select(.request_id == $id or ((.message_id // "") | tostring) == $id)'
+
+# Print the metrics of the API, or of the worker with port 6061.
+metrics port="6060":
+  @curl -fsS "http://localhost:$1/metrics" | grep -v '^#'
 
 # Build the production binary.
 build:
@@ -77,9 +109,27 @@ test *flags:
   docker compose up -d --wait postgres-test
   go test -race -count=1 -shuffle=on ./... "$@"
 
+# Measure the performance budgets of perf/budgets.json and print the
+# report. A value above its ceiling fails. The run has no race detector,
+# so the values are real. See .agents/rules/observability.md.
+budget:
+  #!/usr/bin/env bash
+  set -uo pipefail
+  docker compose up -d --wait postgres-test
+  PERF_BUDGETS=1 go test -count=1 -run '^TestPerformanceBudgets$' ./internal/app
+  status=$?
+  if [ -f perf/report.md ]; then cat perf/report.md; fi
+  exit $status
+
+# Accept the values of the last budget run as the new baseline. Commit
+# perf/baseline.json with the change that moved the values.
+budget-accept:
+  cp perf/results.json perf/baseline.json
+  @echo "perf/baseline.json updated"
+
 # Run all the checks. The repository has no CI/CD pipeline, so run this
 # recipe before each commit.
-ci: lint types complexity test vulncheck
+ci: lint types complexity test budget vulncheck
 
 # Apply the migrations. App startup also applies them.
 migrate:

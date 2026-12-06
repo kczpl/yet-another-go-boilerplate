@@ -1,0 +1,20 @@
+{
+  "build.binary_mib": 14.311235427856445,
+  "dashboard.alloc_kib": 29.74606770833333,
+  "dashboard.db_queries": 2,
+  "dashboard.p95_ms": 0.46,
+  "db.request_ms_max": 1.564,
+  "db.slow_queries": 0,
+  "logs.warnings_and_errors": 0,
+  "note_create.alloc_kib": 76.571171875,
+  "note_create.db_queries": 3,
+  "note_create.p95_ms": 0.646,
+  "notes_deep_page.alloc_kib": 97.41434895833333,
+  "notes_deep_page.db_queries": 2,
+  "notes_deep_page.p95_ms": 0.48,
+  "notes_first_page.alloc_kib": 91.06682291666667,
+  "notes_first_page.db_queries": 2,
+  "notes_first_page.p95_ms": 0.459,
+  "process.heap_live_mib": 0.9181365966796875,
+  "static.assets_kib": 136.826171875
+}

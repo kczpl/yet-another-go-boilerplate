@@ -172,7 +172,7 @@ func connect(ctx context.Context, base, dbname string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("parsing database url: %w", err)
 	}
 	u.Path = "/" + dbname
-	return database.Connect(ctx, u.String(), slog.New(slog.DiscardHandler))
+	return database.Connect(ctx, u.String(), slog.New(slog.DiscardHandler), nil)
 }
 
 func randomSuffix() string {

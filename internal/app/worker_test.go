@@ -33,7 +33,7 @@ func TestWorkerDeletesExpiredSessions(t *testing.T) {
 		t.Fatalf("seeding sessions: %v", err)
 	}
 	cfg := config.Load(func(string) string { return "" })
-	w := app.NewWorker(logging.New(io.Discard, cfg.LogLevel, logging.JSON), cfg, pool)
+	w := app.NewWorker(logging.New(io.Discard, cfg.LogLevel, logging.JSON), cfg, pool, nil)
 
 	handled, err := w.RunDue(t.Context())
 	if err != nil {

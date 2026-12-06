@@ -18,8 +18,16 @@ import (
 type Config struct {
 	// Env is one of: development, staging, production. An unset
 	// ENVIRONMENT means production, so a missing variable fails closed.
-	Env         string
-	LogLevel    slog.Level
+	Env      string
+	LogLevel slog.Level
+	// LogFormat is "json" or "text". The default is text in development
+	// and json elsewhere.
+	LogFormat string
+	// LogFile is an optional path. The process then also writes each log
+	// record as one JSON line to this file. The file starts empty at each
+	// start. The just recipes for the host set .logs/<process>.jsonl, so
+	// an agent can read the logs of a process in a terminal.
+	LogFile     string
 	Host        string
 	Port        string
 	DatabaseURL string
@@ -77,6 +85,8 @@ func Load(getenv func(string) string) Config {
 	cfg := Config{
 		Env:             cmp.Or(getenv("ENVIRONMENT"), "production"),
 		LogLevel:        parseLogLevel(getenv("LOG_LEVEL")),
+		LogFormat:       getenv("LOG_FORMAT"),
+		LogFile:         getenv("LOG_FILE"),
 		Host:            cmp.Or(getenv("HOST"), "localhost"),
 		Port:            cmp.Or(getenv("PORT"), "8080"),
 		DatabaseURL:     getenv("DATABASE_URL"),
@@ -97,7 +107,9 @@ func Load(getenv func(string) string) Config {
 	// environments explicit.
 	if cfg.Development() {
 		cfg.DatabaseURL = cmp.Or(cfg.DatabaseURL, "postgres://app:app@localhost:5432/app")
+		cfg.LogFormat = cmp.Or(cfg.LogFormat, "text")
 	}
+	cfg.LogFormat = cmp.Or(cfg.LogFormat, "json")
 	return cfg
 }
 
@@ -117,6 +129,9 @@ func (c Config) Validate() error {
 	case "", "debug", "info", "warn", "error":
 	default:
 		errs = append(errs, fmt.Errorf("LOG_LEVEL must be debug, info, warn, or error, got %q", c.logLevelInput))
+	}
+	if c.LogFormat != "json" && c.LogFormat != "text" {
+		errs = append(errs, fmt.Errorf("LOG_FORMAT must be json or text, got %q", c.LogFormat))
 	}
 	port, err := strconv.Atoi(c.Port)
 	if err != nil || port < 1 || port > 65535 {

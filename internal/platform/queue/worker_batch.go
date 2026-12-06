@@ -27,6 +27,9 @@ type result struct {
 	err   error
 	took  time.Duration
 	delay time.Duration
+	// queries and dbTime count the database queries of the handler run.
+	queries int
+	dbTime  time.Duration
 	// stopped marks a message that the worker stopped or skipped at the
 	// end of the handler context.
 	stopped bool
@@ -83,7 +86,7 @@ func (w *Worker) handleBatch(ctx, handlerCtx context.Context, c *Consumer) (int,
 		return len(b.msgs), true, fmt.Errorf("finishing batch %d of %s: %w", b.id, c.queue, err)
 	}
 	for _, r := range results {
-		w.logResult(messageContext(handlerCtx, c, r.msg), r)
+		w.logResult(messageContext(handlerCtx, c, r.msg), c, r)
 	}
 	return len(b.msgs), true, nil
 }
@@ -124,8 +127,10 @@ func runAll(ctx context.Context, c *Consumer, msgs []Message) []result {
 			continue
 		}
 		start := time.Now()
-		r.err = runHandler(messageContext(ctx, c, msg), c, msg)
+		msgCtx, stats := logging.WithStats(messageContext(ctx, c, msg))
+		r.err = runHandler(msgCtx, c, msg)
 		r.took = time.Since(start)
+		r.queries, r.dbTime = stats.Queries()
 		if r.err != nil {
 			// An error after the end of ctx comes from the stop, not from
 			// the message.
@@ -190,19 +195,26 @@ func runHandler(ctx context.Context, c *Consumer, msg Message) (err error) {
 	return reg.handler(ctx, msg)
 }
 
-// logResult logs the stored result of one message. It never logs the
-// payload.
-func (w *Worker) logResult(ctx context.Context, r result) {
+// logResult logs the stored result of one message and records its
+// metrics. It never logs the payload.
+func (w *Worker) logResult(ctx context.Context, c *Consumer, r result) {
+	outcome := "done"
 	switch {
 	case r.err == nil:
-		w.logger.InfoContext(ctx, "message done", "duration", r.took)
+		w.logger.InfoContext(ctx, "message done", "duration_ms", logging.Millis(r.took),
+			"db_queries", r.queries, "db_ms", logging.Millis(r.dbTime))
 	case r.dead:
+		outcome = "dead"
 		w.logger.ErrorContext(ctx, "message failed; it goes to the dead letter queue",
-			"duration", r.took, "error", r.err)
+			"duration_ms", logging.Millis(r.took), "db_queries", r.queries, "error", r.err)
 	default:
+		outcome = "retry"
 		w.logger.WarnContext(ctx, "message failed; it will retry",
-			"duration", r.took, "error", r.err, "retry_in", r.delay)
+			"duration_ms", logging.Millis(r.took), "db_queries", r.queries, "error", r.err,
+			"retry_in_ms", logging.Millis(r.delay))
 	}
+	w.metrics.messages.Inc(c.queue, r.msg.Type, outcome)
+	w.metrics.duration.Observe(r.took.Seconds(), c.queue, r.msg.Type)
 }
 
 // backoff returns the delay before the next delivery after retries

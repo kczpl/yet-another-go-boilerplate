@@ -72,7 +72,7 @@ func TestMigrateIgnoresStatementTimeout(t *testing.T) {
 	t.Parallel()
 	base := testdb.New(t).Config().ConnString()
 	logger := logging.New(io.Discard, slog.LevelInfo, logging.JSON)
-	pool, err := database.Connect(t.Context(), withParam(t, base, "statement_timeout", "50ms"), logger)
+	pool, err := database.Connect(t.Context(), withParam(t, base, "statement_timeout", "50ms"), logger, nil)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
