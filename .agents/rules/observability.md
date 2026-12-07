@@ -22,8 +22,8 @@ metrics client, or an OpenTelemetry SDK.
 ## Three Rules
 
 1. **An error is never silent.** Return each error to a boundary that logs
-   it: `web.RespondError` for a request, the worker for a job message.
-   A goroutine without a caller logs its own error at ERROR. Never drop
+   it: `web.RespondError` for a request, the worker for a job message,
+   `run` for the process (`process failed`). A goroutine without a caller logs its own error at ERROR. Never drop
    an error with `_ =` unless a later call returns it or the error has no
    use (see core.md "Development Checks").
 2. **Measure, do not guess.** Each summary record has its duration and its
@@ -69,6 +69,7 @@ The summary records:
 | `message failed; it will retry` | WARN | `duration_ms`, `db_queries`, `error`, `retry_in_ms` |
 | `message failed; it goes to the dead letter queue` | ERROR | `duration_ms`, `db_queries`, `error` |
 | `model call` | INFO | `kind`, `model`, `outcome`, `duration_ms`, `input_tokens`, `output_tokens`, and `first_text_ms` + `stop_reason` (LLM) or `model_version` + `questions` (System One) |
+| `process failed` | ERROR | `error`; the error that stops the process or a command, for example a port in use |
 | `slow query` | WARN | `sql`, `duration_ms`, `failed`; the query took 100 ms or more |
 | `query` | DEBUG | the same keys, for each query |
 
@@ -82,6 +83,9 @@ The summary records:
 - A `slow query` with the SQL `BEGIN IMMEDIATE` is a wait for the write
   lock: another transaction held it. Each transaction takes the lock at
   BEGIN (database.md), so look for a long transaction or a slow write.
+  A write outside a transaction (`INSERT`, `UPDATE`, `DELETE`) also waits
+  for the lock, so a slow write can be a wait too. After the busy timeout
+  (5 s), the query fails with `database is locked (5) (SQLITE_BUSY)`.
 
 ### Write a Record
 
@@ -113,7 +117,8 @@ the driver (`internal/platform/database/tracer.go`), as the documentation
 of `sqlite.NewConnector` describes. The wrapper forwards each optional
 interface of the connection. It does not trace a prepared statement: the
 app does not prepare statements.
-`web.RecordRoute(mux)` records the route pattern. An attribute that inner
+`web.RecordRoute` records the route pattern: it wraps the pages mux and
+each handler of the outer mux. An attribute that inner
 code adds with `logging.WithAttrs` also reaches the summary record, for
 example `user_id`.
 
@@ -138,7 +143,7 @@ example `user_id`.
 | `model_call_duration_seconds` | histogram | `kind`, `model` |
 | `model_tokens_total` | counter | `model`, `direction` |
 | `log_records_total` | counter | `level` (`warn`, `error`) |
-| `go_goroutines`, `go_heap_live_bytes`, `go_memory_total_bytes` | gauge | |
+| `go_goroutines`, `go_heap_live_bytes`, `go_memory_total_bytes` | gauge | (`go_heap_live_bytes` is 0 before the first GC) |
 | `go_gc_cycles_total` | counter | |
 | `process_uptime_seconds` | gauge | |
 | `build_info` | gauge | `service`, `version` |

@@ -13,7 +13,7 @@ import (
 // how much memory, how much garbage collection.
 func registerRuntime(r *Registry) {
 	r.GaugeFunc("go_goroutines", "Number of live goroutines.", readRuntime("/sched/goroutines:goroutines"))
-	r.GaugeFunc("go_heap_live_bytes", "Heap memory of the live objects after the last garbage collection.", readRuntime("/gc/heap/live:bytes"))
+	r.GaugeFunc("go_heap_live_bytes", "Heap memory of the live objects after the last garbage collection. The value is 0 before the first collection.", readRuntime("/gc/heap/live:bytes"))
 	r.GaugeFunc("go_memory_total_bytes", "All memory that the Go runtime got from the operating system.", readRuntime("/memory/classes/total:bytes"))
 	r.CounterFunc("go_gc_cycles_total", "Number of completed garbage collection cycles.", readRuntime("/gc/cycles/total:gc-cycles"))
 	r.GaugeFunc("process_uptime_seconds", "Time since the start of the process.", func() float64 {

@@ -724,8 +724,8 @@ job message, and each model call writes one summary record:
 ```
 
 A query of 100 ms or more writes a `slow query` warning with its SQL
-(never its arguments). In SQLite, a slow `BEGIN IMMEDIATE` is a wait for
-the write lock. A request of 1 s or more writes `slow request`. An error
+(never its arguments). In SQLite, a slow `BEGIN IMMEDIATE` or a slow write
+is usually a wait for the write lock. A request of 1 s or more writes `slow request`. An error
 is never silent: each failed request and job writes an ERROR record with
 its id, and `log_records_total` counts it.
 

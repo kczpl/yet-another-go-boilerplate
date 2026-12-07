@@ -87,14 +87,17 @@ func LogRequests(logger *slog.Logger, m *HTTPMetrics, next http.Handler) http.Ha
 	})
 }
 
-// RecordRoute serves mux and records the route pattern of the request for
-// the request log and the metrics. Wrap each mux with it.
-func RecordRoute(mux *http.ServeMux) http.Handler {
+// RecordRoute serves h and records the route pattern of the request for
+// the request log and the metrics. Wrap a mux whose patterns are the
+// routes, or a handler that a mux calls. Do not wrap a mux that only
+// passes requests to the next middleware: its pattern then hides the
+// requests that the middleware stops ("unmatched").
+func RecordRoute(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The mux sets r.Pattern on this request. The deferred call also
-		// runs when a handler panics.
+		// A mux sets r.Pattern on this request. The deferred call also runs
+		// when a handler panics.
 		defer func() { logging.StatsFrom(r.Context()).SetRoute(r.Pattern) }()
-		mux.ServeHTTP(w, r)
+		h.ServeHTTP(w, r)
 	})
 }
 

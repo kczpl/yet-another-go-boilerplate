@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -31,10 +32,19 @@ import (
 func main() {
 	ctx := context.Background()
 	if err := run(ctx, os.Args, os.Getenv, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		// run logs the errors that occur after the logger exists.
+		if _, logged := errors.AsType[loggedError](err); !logged {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 }
+
+// loggedError is an error that run wrote to the log. main does not print
+// it a second time.
+type loggedError struct{ error }
+
+func (e loggedError) Unwrap() error { return e.error }
 
 // command is a subcommand. The process exits when run returns.
 type command struct {
@@ -61,6 +71,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 		return err
 	}
 	defer closeLog()
+	// run is the error boundary of the process. The record also goes to
+	// LOG_FILE, so an agent sees why the process stopped.
+	if err := start(ctx, cfg, name, cmd, logger, stdout); err != nil {
+		logger.Error("process failed", "error", err)
+		return loggedError{err}
+	}
+	return nil
+}
+
+// start opens the database and runs the command, or serves when cmd is
+// nil.
+func start(ctx context.Context, cfg config.Config, name string, cmd *command, logger *slog.Logger, stdout io.Writer) error {
 	reg := metrics.New()
 	reg.Gauge("build_info", "The version of the binary. The value is always 1.", "service", "version").Set(1, name, logging.Version())
 	logger = metrics.CountLogs(logger, reg)
@@ -198,7 +220,13 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, db *sql.
 		defer debugSrv.Close()
 		logger.Info("debug server started", "addr", cfg.DebugAddr)
 	}
-	go func() { errCh <- srv.ListenAndServe() }()
+	// Listen before the log record and the worker: a port in use stops the
+	// startup, and the log does not report a server that never started.
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return fmt.Errorf("listening: %w", err)
+	}
+	go func() { errCh <- srv.Serve(ln) }()
 	logger.Info("server started", "addr", srv.Addr)
 
 	// The worker runs the background jobs in this process. It stops with

@@ -93,15 +93,19 @@ func New(logger *slog.Logger, cfg config.Config, db *sql.DB, models Models, reg 
 	// The root mux keeps health probes and static assets outside the
 	// session and CSRF middleware: they are anonymous GETs and must not
 	// cost a database lookup.
+	// RecordRoute wraps each handler of the root mux, not the mux: the
+	// pattern "/" only passes the pages to their middleware. A request that
+	// the middleware stops (a CSRF rejection) then has the route
+	// "unmatched".
 	root := http.NewServeMux()
-	root.Handle("GET /livez", handleLivez())
-	root.Handle("GET /readyz", handleReadyz(db))
-	root.Handle("GET /static/", web.Static())
+	root.Handle("GET /livez", web.RecordRoute(handleLivez()))
+	root.Handle("GET /readyz", web.RecordRoute(handleReadyz(db)))
+	root.Handle("GET /static/", web.RecordRoute(web.Static()))
 	root.Handle("/", pageHandler)
 
 	// The outer middleware applies to every response, static assets and
 	// error pages included.
-	var handler = web.RecordRoute(root)
+	var handler http.Handler = root
 	handler = http.MaxBytesHandler(handler, maxRequestBytes)
 	// HSTS needs HTTPS. Outside development, a TLS proxy is in front of
 	// the app (see security.md).

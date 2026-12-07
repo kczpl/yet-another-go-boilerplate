@@ -403,7 +403,7 @@ service that needs retries, and for scheduled work.
 
 - An error is never silent. Return it to a boundary that logs it once:
   `web.RespondError` for a request, the worker for a job message, `run`
-  for a command. A goroutine without a caller logs its own error at
+  for the process and a command (the `process failed` record). A goroutine without a caller logs its own error at
   ERROR. A `log_records_total` counter counts each ERROR record (see
   observability.md).
 - Wrap with action context: `fmt.Errorf("inserting note: %w", err)`.

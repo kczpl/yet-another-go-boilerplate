@@ -43,8 +43,10 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
   `MaxBytesHandler` → outer mux (`/livez`, `/readyz`, `/static/`) →
   `PageHeaders` → `CrossOriginProtection` → `LoadIdentity` → pages mux.
   `SecureHeaders` adds HSTS outside development. `web.RecordRoute` wraps
-  each mux, so the request record and the metrics get the route pattern
-  (observability.md).
+  the pages mux and each handler of the outer mux, so the request record
+  and the metrics get the route pattern (observability.md). It does not
+  wrap the outer mux: its pattern `/` only passes the pages on, and a
+  request that a middleware stops must keep the route `unmatched`.
 - `/livez`, `/readyz`, and `/static/` sit outside sessions and CSRF. None
   of them queries sessions. `/livez` does not use the database: an
   orchestrator restarts the process when liveness fails, and a restart does
