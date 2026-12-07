@@ -1,0 +1,128 @@
+{
+  "about": "The performance budgets of the app. TestPerformanceBudgets (just budget) measures each value. A value above its ceiling fails the run. A value more than the tolerance (default 0.25) above perf/baseline.json gets a warning. Change a ceiling only on purpose, in the same commit as the change that needs it, and say why in the commit message. See .agents/rules/observability.md.",
+  "budgets": [
+    {
+      "id": "dashboard.p95_ms",
+      "title": "GET /me: p95 latency",
+      "unit": "ms",
+      "ceiling": 2,
+      "tolerance": 2
+    },
+    {
+      "id": "dashboard.db_queries",
+      "title": "GET /me: queries per request",
+      "unit": "queries",
+      "ceiling": 2,
+      "tolerance": 0
+    },
+    {
+      "id": "dashboard.alloc_kib",
+      "title": "GET /me: memory allocated per request",
+      "unit": "KiB",
+      "ceiling": 35,
+      "tolerance": 0.1
+    },
+    {
+      "id": "notes_first_page.p95_ms",
+      "title": "GET /notes, 10,000 notes: p95 latency",
+      "unit": "ms",
+      "ceiling": 2,
+      "tolerance": 2
+    },
+    {
+      "id": "notes_first_page.db_queries",
+      "title": "GET /notes, 10,000 notes: queries per request",
+      "unit": "queries",
+      "ceiling": 2,
+      "tolerance": 0
+    },
+    {
+      "id": "notes_first_page.alloc_kib",
+      "title": "GET /notes, 10,000 notes: memory allocated per request",
+      "unit": "KiB",
+      "ceiling": 107,
+      "tolerance": 0.1
+    },
+    {
+      "id": "notes_deep_page.p95_ms",
+      "title": "GET /notes, page at row 9,000: p95 latency",
+      "unit": "ms",
+      "ceiling": 2,
+      "tolerance": 2
+    },
+    {
+      "id": "notes_deep_page.db_queries",
+      "title": "GET /notes, page at row 9,000: queries per request",
+      "unit": "queries",
+      "ceiling": 2,
+      "tolerance": 0
+    },
+    {
+      "id": "notes_deep_page.alloc_kib",
+      "title": "GET /notes, page at row 9,000: memory allocated per request",
+      "unit": "KiB",
+      "ceiling": 115,
+      "tolerance": 0.1
+    },
+    {
+      "id": "note_create.p95_ms",
+      "title": "POST /notes (htmx): p95 latency",
+      "unit": "ms",
+      "ceiling": 2,
+      "tolerance": 2
+    },
+    {
+      "id": "note_create.db_queries",
+      "title": "POST /notes (htmx): queries per request",
+      "unit": "queries",
+      "ceiling": 3,
+      "tolerance": 0
+    },
+    {
+      "id": "note_create.alloc_kib",
+      "title": "POST /notes (htmx): memory allocated per request",
+      "unit": "KiB",
+      "ceiling": 88,
+      "tolerance": 0.1
+    },
+    {
+      "id": "db.request_ms_max",
+      "title": "Slowest database time of one request",
+      "unit": "ms",
+      "ceiling": 5,
+      "tolerance": 5
+    },
+    {
+      "id": "db.slow_queries",
+      "title": "Slow queries (100 ms or more)",
+      "unit": "queries",
+      "ceiling": 0
+    },
+    {
+      "id": "logs.warnings_and_errors",
+      "title": "WARN and ERROR log records",
+      "unit": "records",
+      "ceiling": 0
+    },
+    {
+      "id": "process.heap_live_mib",
+      "title": "Live heap after the run",
+      "unit": "MiB",
+      "ceiling": 8
+    },
+    {
+      "id": "build.binary_mib",
+      "title": "Binary size",
+      "unit": "MiB",
+      "ceiling": 15,
+      "tolerance": 0.05
+    },
+    {
+      "id": "static.assets_kib",
+      "title": "Static assets",
+      "unit": "KiB",
+      "ceiling": 150,
+      "tolerance": 0.05
+    }
+  ]
+}

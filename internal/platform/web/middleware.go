@@ -1,20 +1,49 @@
 package web
 
 import (
+	"cmp"
 	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
-// LogRequests logs one line per request and propagates X-Request-ID. It
-// reuses an incoming id of at most 64 bytes or creates one. It echoes the id
-// in the response header and adds it to the log context. Later log records
-// repeat this attribute.
-func LogRequests(logger *slog.Logger, next http.Handler) http.Handler {
+// slowRequest is the duration after which the request record has the
+// level WARN and the message "slow request". An event stream is slow by
+// design, so it never gets the warning.
+const slowRequest = time.Second
+
+// HTTPMetrics holds the request metrics that LogRequests records.
+type HTTPMetrics struct {
+	requests *metrics.Counter
+	duration *metrics.Histogram
+}
+
+// NewHTTPMetrics registers the request metrics in reg. A nil reg discards
+// them.
+func NewHTTPMetrics(reg *metrics.Registry) *HTTPMetrics {
+	return &HTTPMetrics{
+		requests: reg.Counter("http_requests_total", "Number of HTTP requests by route pattern and status code.", "route", "status"),
+		duration: reg.Histogram("http_request_duration_seconds", "Duration of HTTP requests by route pattern.", metrics.DurationBuckets(), "route"),
+	}
+}
+
+// LogRequests logs one summary record per request and records the request
+// metrics. It propagates X-Request-ID: it reuses an incoming id of at most
+// 64 bytes or creates one, echoes the id in the response header, and adds
+// it to the log context. Later log records repeat this attribute.
+//
+// The record has the route pattern, the status, the duration, the size of
+// the body, and the number and the time of the database queries. It also
+// gets the attributes that inner middleware adds with logging.WithAttrs,
+// for example user_id.
+func LogRequests(logger *slog.Logger, m *HTTPMetrics, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-ID")
 		if requestID == "" || len(requestID) > 64 {
@@ -22,24 +51,53 @@ func LogRequests(logger *slog.Logger, next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Request-ID", requestID)
 		ctx := logging.WithAttrs(r.Context(), slog.String("request_id", requestID))
+		ctx, stats := logging.WithStats(ctx)
 		r = r.WithContext(ctx)
-
-		// Do not log health probes. They drown out real traffic.
-		if r.URL.Path == "/livez" || r.URL.Path == "/readyz" {
-			next.ServeHTTP(w, r)
-			return
-		}
 
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
+		took := time.Since(start)
 
-		logger.InfoContext(r.Context(), "request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rec.status,
-			"duration", time.Since(start).Round(time.Microsecond).String(),
+		route := cmp.Or(stats.Route(), "unmatched")
+		m.requests.Inc(route, strconv.Itoa(rec.status))
+		m.duration.Observe(took.Seconds(), route)
+
+		// Do not log health probes. They drown out real traffic. The
+		// metrics still count them.
+		if r.URL.Path == "/livez" || r.URL.Path == "/readyz" {
+			return
+		}
+		level, msg := slog.LevelInfo, "request"
+		if took >= slowRequest && !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") {
+			level, msg = slog.LevelWarn, "slow request"
+		}
+		queries, dbTime := stats.Queries()
+		attrs := append(stats.Attrs(),
+			slog.String("method", r.Method),
+			slog.String("route", route),
+			slog.String("path", r.URL.Path),
+			slog.Int("status", rec.status),
+			slog.Float64("duration_ms", logging.Millis(took)),
+			slog.Int64("bytes", rec.bytes),
+			slog.Int("db_queries", queries),
+			slog.Float64("db_ms", logging.Millis(dbTime)),
 		)
+		logger.LogAttrs(ctx, level, msg, attrs...)
+	})
+}
+
+// RecordRoute serves h and records the route pattern of the request for
+// the request log and the metrics. Wrap a mux whose patterns are the
+// routes, or a handler that a mux calls. Do not wrap a mux that only
+// passes requests to the next middleware: its pattern then hides the
+// requests that the middleware stops ("unmatched").
+func RecordRoute(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A mux sets r.Pattern on this request. The deferred call also runs
+		// when a handler panics.
+		defer func() { logging.StatsFrom(r.Context()).SetRoute(r.Pattern) }()
+		h.ServeHTTP(w, r)
 	})
 }
 
@@ -108,6 +166,7 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	bytes       int64
 }
 
 func (r *statusRecorder) WriteHeader(status int) {
@@ -127,7 +186,9 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 	if !r.wroteHeader {
 		r.WriteHeader(http.StatusOK)
 	}
-	return r.ResponseWriter.Write(p)
+	n, err := r.ResponseWriter.Write(p)
+	r.bytes += int64(n)
+	return n, err
 }
 
 // FlushError forwards a flush and records the implicit status.

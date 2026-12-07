@@ -13,6 +13,9 @@ services:
       # development for a local run.
       ENVIRONMENT: ${ENVIRONMENT:-production}
       LOG_LEVEL: ${LOG_LEVEL:-}
+      # JSON lines, so `just errors`, `just slow`, and `just trace` can
+      # read docker compose logs.
+      LOG_FORMAT: ${LOG_FORMAT:-json}
       HOST: 0.0.0.0
       PORT: 8080
       DATABASE_PATH: /data/app.db

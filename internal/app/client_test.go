@@ -3,15 +3,19 @@ package app_test
 import (
 	"database/sql"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 )
@@ -44,6 +48,30 @@ func newClient(t *testing.T) *client {
 func newClientWithModels(t *testing.T, stubs app.Models) *client {
 	t.Helper()
 	db := testdb.New(t)
+	logger := logging.New(io.Discard, slog.LevelInfo, logging.JSON)
+	return buildClient(t, db, logger, nil, stubs)
+}
+
+// newObservedClient is newClient with the observability of production:
+// the logger writes JSON lines to logs and counts its warnings and errors
+// in reg, and the database traces its queries into the same logger and
+// reg. Tests of the log schema and the performance budgets use it. stubs
+// work as in newClientWithModels.
+func newObservedClient(t *testing.T, logs io.Writer, reg *metrics.Registry, stubs app.Models) *client {
+	t.Helper()
+	logger := metrics.CountLogs(logging.New(logs, slog.LevelInfo, logging.JSON), reg)
+	path := filepath.Join(t.TempDir(), "test.db")
+	testdb.NewAt(t, path)
+	db, err := database.Open(t.Context(), path, logger, reg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return buildClient(t, db, logger, reg, stubs)
+}
+
+func buildClient(t *testing.T, db *sql.DB, logger *slog.Logger, reg *metrics.Registry, stubs app.Models) *client {
+	t.Helper()
 	cfg := config.Load(func(string) string { return "" })
 	models, err := app.NewModels(cfg)
 	if err != nil {
@@ -55,11 +83,10 @@ func newClientWithModels(t *testing.T, stubs app.Models) *client {
 	if stubs.SystemOne != nil {
 		models.SystemOne = stubs.SystemOne
 	}
-	logger := logging.New(io.Discard, cfg.LogLevel, logging.JSON)
 	return &client{
 		t:       t,
 		db:      db,
-		handler: app.New(logger, cfg, db, models),
+		handler: app.New(logger, cfg, db, models, reg),
 		users:   user.NewService(user.NewRepo(db)),
 	}
 }

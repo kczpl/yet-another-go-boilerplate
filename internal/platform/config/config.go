@@ -20,8 +20,16 @@ type Config struct {
 	// ENVIRONMENT means production, so a missing variable fails closed.
 	Env      string
 	LogLevel slog.Level
-	Host     string
-	Port     string
+	// LogFormat is "json" or "text". The default is text in development
+	// and json elsewhere.
+	LogFormat string
+	// LogFile is an optional path. The process then also writes each log
+	// record as one JSON line to this file. The file starts empty at each
+	// start. `just app` sets .logs/api.jsonl, so an agent can read the
+	// logs of a process in a terminal.
+	LogFile string
+	Host    string
+	Port    string
 	// DatabasePath is the path of the SQLite file, for example
 	// /data/app.db. database.Open creates the file and its directory.
 	DatabasePath string
@@ -79,6 +87,8 @@ func Load(getenv func(string) string) Config {
 	cfg := Config{
 		Env:             cmp.Or(getenv("ENVIRONMENT"), "production"),
 		LogLevel:        parseLogLevel(getenv("LOG_LEVEL")),
+		LogFormat:       getenv("LOG_FORMAT"),
+		LogFile:         getenv("LOG_FILE"),
 		Host:            cmp.Or(getenv("HOST"), "localhost"),
 		Port:            cmp.Or(getenv("PORT"), "8080"),
 		DatabasePath:    getenv("DATABASE_PATH"),
@@ -99,7 +109,9 @@ func Load(getenv func(string) string) Config {
 	// environments explicit.
 	if cfg.Development() {
 		cfg.DatabasePath = cmp.Or(cfg.DatabasePath, "data/app.db")
+		cfg.LogFormat = cmp.Or(cfg.LogFormat, "text")
 	}
+	cfg.LogFormat = cmp.Or(cfg.LogFormat, "json")
 	return cfg
 }
 
@@ -121,11 +133,7 @@ func (c Config) Validate() error {
 	if p := c.DatabasePath; strings.Contains(p, "?") || p == ":memory:" || strings.HasPrefix(p, "file:") {
 		errs = append(errs, errors.New(`DATABASE_PATH must be a plain file name without "?"`))
 	}
-	switch strings.ToLower(c.logLevelInput) {
-	case "", "debug", "info", "warn", "error":
-	default:
-		errs = append(errs, fmt.Errorf("LOG_LEVEL must be debug, info, warn, or error, got %q", c.logLevelInput))
-	}
+	errs = append(errs, c.validateLogging()...)
 	port, err := strconv.Atoi(c.Port)
 	if err != nil || port < 1 || port > 65535 {
 		errs = append(errs, errors.New("PORT must be an integer from 1 to 65535"))
@@ -135,6 +143,20 @@ func (c Config) Validate() error {
 	}
 	errs = append(errs, c.validateModels()...)
 	return errors.Join(errs...)
+}
+
+// validateLogging checks LOG_LEVEL and LOG_FORMAT.
+func (c Config) validateLogging() []error {
+	var errs []error
+	switch strings.ToLower(c.logLevelInput) {
+	case "", "debug", "info", "warn", "error":
+	default:
+		errs = append(errs, fmt.Errorf("LOG_LEVEL must be debug, info, warn, or error, got %q", c.logLevelInput))
+	}
+	if c.LogFormat != "json" && c.LogFormat != "text" {
+		errs = append(errs, fmt.Errorf("LOG_FORMAT must be json or text, got %q", c.LogFormat))
+	}
+	return errs
 }
 
 // validateModels checks the settings of the model providers.

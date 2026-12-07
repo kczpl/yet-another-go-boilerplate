@@ -42,7 +42,11 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
   first): `LogRequests` → `RecoverPanics` → `SecureHeaders` →
   `MaxBytesHandler` → outer mux (`/livez`, `/readyz`, `/static/`) →
   `PageHeaders` → `CrossOriginProtection` → `LoadIdentity` → pages mux.
-  `SecureHeaders` adds HSTS outside development.
+  `SecureHeaders` adds HSTS outside development. `web.RecordRoute` wraps
+  the pages mux and each handler of the outer mux, so the request record
+  and the metrics get the route pattern (observability.md). It does not
+  wrap the outer mux: its pattern `/` only passes the pages on, and a
+  request that a middleware stops must keep the route `unmatched`.
 - `/livez`, `/readyz`, and `/static/` sit outside sessions and CSRF. None
   of them queries sessions. `/livez` does not use the database: an
   orchestrator restarts the process when liveness fails, and a restart does
@@ -259,10 +263,11 @@ Progressive enhancement — every flow must work without JavaScript:
   On a new file, start one process first: SQLite can return
   `SQLITE_BUSY` without a wait when two processes switch a new file to
   WAL at the same time.
-- `DEBUG_ADDR` starts a second listener with pprof and expvar
-  (`cmd/api/debug.go`). `Config.Validate` accepts only a loopback address.
-  The listener opens before the main server starts, so a bad address stops
-  the startup.
+- `DEBUG_ADDR` starts a second listener with `/metrics`, pprof, and
+  expvar (`cmd/api/debug.go`). `Config.Validate` accepts only a loopback
+  address. The listener opens before the main server starts, so a bad
+  address stops the startup. A later error of the listener goes to the
+  error log and does not stop the process.
 
 ## Explicit Exceptions
 

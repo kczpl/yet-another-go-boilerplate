@@ -8,15 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	// The driver registers the name "sqlite". It is pure Go, so the build
-	// needs no C compiler (CGO_ENABLED=0).
-	_ "modernc.org/sqlite"
+	// The driver is pure Go, so the build needs no C compiler
+	// (CGO_ENABLED=0).
+	"modernc.org/sqlite"
+
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
 // TimeLayout is the text form of every timestamp in the database: UTC,
@@ -39,6 +42,12 @@ const maxOpenConns = 10
 // all data. SQLite gives the -wal and -shm files the mode of the database
 // file. A service that cannot open its database must not start.
 //
+// A tracer observes each query and each BEGIN: it adds the query to the
+// logging.Stats of the request or the job, records the query metrics in
+// reg, warns about a slow query, and logs each query at debug level.
+// Open also registers the metrics of the pool in reg. A nil reg discards
+// the metrics.
+//
 // Each connection uses these settings:
 //   - journal_mode=WAL: readers do not wait for the writer.
 //   - foreign_keys=on: SQLite enforces REFERENCES and ON DELETE CASCADE
@@ -48,7 +57,7 @@ const maxOpenConns = 10
 //     can lose the last commits, but the file stays consistent.
 //   - _txlock=immediate: each transaction takes the write lock at BEGIN,
 //     so two transactions cannot deadlock on a lock upgrade.
-func Open(ctx context.Context, path string) (*sql.DB, error) {
+func Open(ctx context.Context, path string, logger *slog.Logger, reg *metrics.Registry) (*sql.DB, error) {
 	if err := checkPath(path); err != nil {
 		return nil, err
 	}
@@ -65,10 +74,11 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	params.Add("_pragma", "journal_mode(WAL)")
 	params.Add("_pragma", "foreign_keys(1)")
 	params.Add("_pragma", "synchronous(NORMAL)")
-	db, err := sql.Open("sqlite", path+"?"+params.Encode())
+	connector, err := sqlite.NewConnector(path + "?" + params.Encode())
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
+	db := sql.OpenDB(tracingConnector{Connector: connector, t: newTracer(logger, reg)})
 	db.SetMaxOpenConns(maxOpenConns)
 	// Keep the open connections. A new connection opens the file and runs
 	// the pragmas again.
@@ -80,6 +90,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("pinging database: %w", err)
 	}
+	registerPoolMetrics(reg, db)
 	return db, nil
 }
 

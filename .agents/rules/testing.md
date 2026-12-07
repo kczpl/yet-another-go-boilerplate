@@ -72,6 +72,13 @@ db := testdb.New(t) // private, fully migrated SQLite file in t.TempDir()
     hourly schedule sends the session cleanup, and the cleanup runs.
   - `health_test.go` — the probes and the static assets.
   - `security_test.go` — the security invariants.
+  - `observability_test.go` — the log schema through the full handler
+    and an error that is never silent. `newObservedClient` builds the
+    client with a JSON log sink, a metrics registry, and a database that
+    traces into both.
+  - `budget_test.go` — `TestPerformanceBudgets`. It runs only with
+    `PERF_BUDGETS=1` (`just budget`), because the race detector of
+    `just test` distorts the values (observability.md).
 - `newClient` loads the production config (an empty environment), so the
   tests see the `__Host-` cookie and HSTS exactly as a deployment does.
   The test client carries the cookie itself and ignores the `Secure`

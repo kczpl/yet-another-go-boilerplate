@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
 const (
@@ -45,6 +46,7 @@ const (
 type Worker struct {
 	db        *sql.DB
 	logger    *slog.Logger
+	metrics   workerMetrics
 	handlers  map[string]registration
 	schedules []*schedule
 
@@ -70,6 +72,9 @@ type schedule struct {
 type result struct {
 	err  error
 	took time.Duration
+	// queries and dbTime count the database queries of the handler run.
+	queries int
+	dbTime  time.Duration
 	// delay is the wait before the next run of a failed message.
 	delay time.Duration
 	// dead marks a message that becomes a dead letter.
@@ -78,11 +83,22 @@ type result struct {
 	stopped bool
 }
 
-// NewWorker returns a worker without handlers.
-func NewWorker(db *sql.DB, logger *slog.Logger) *Worker {
+// workerMetrics holds the metrics of the message results.
+type workerMetrics struct {
+	messages *metrics.Counter
+	duration *metrics.Histogram
+}
+
+// NewWorker returns a worker without handlers. It records the message
+// metrics in reg; a nil reg discards them.
+func NewWorker(db *sql.DB, logger *slog.Logger, reg *metrics.Registry) *Worker {
 	return &Worker{
-		db:       db,
-		logger:   logger,
+		db:     db,
+		logger: logger,
+		metrics: workerMetrics{
+			messages: reg.Counter("queue_messages_total", "Number of handled messages by type and outcome (done, stopped, retry, dead).", "type", "outcome"),
+			duration: reg.Histogram("queue_message_duration_seconds", "Duration of the handler runs by type.", metrics.DurationBuckets(), "type"),
+		},
 		handlers: map[string]registration{},
 		now:      time.Now,
 		grace:    shutdownGrace,
@@ -229,15 +245,17 @@ func (w *Worker) handle(ctx context.Context, msg Message) error {
 	if err := store(storeCtx, w.db, msg.ID, r, w.now()); err != nil {
 		return fmt.Errorf("storing the result of message %d: %w", msg.ID, err)
 	}
-	w.logResult(ctx, r)
+	w.logResult(ctx, msg, r)
 	return nil
 }
 
 // run runs the handler of msg and sorts its error.
 func (w *Worker) run(ctx context.Context, msg Message) result {
 	start := time.Now()
-	r := result{err: w.runHandler(ctx, msg)}
+	runCtx, stats := logging.WithStats(ctx)
+	r := result{err: w.runHandler(runCtx, msg)}
 	r.took = time.Since(start)
+	r.queries, r.dbTime = stats.Queries()
 	switch {
 	case r.err == nil:
 	case ctx.Err() != nil:
@@ -339,20 +357,28 @@ func messageContext(ctx context.Context, msg Message) context.Context {
 		slog.Int("message_retries", msg.Retries))
 }
 
-// logResult logs the stored result of one run. It never logs the payload.
-func (w *Worker) logResult(ctx context.Context, r result) {
+// logResult logs the stored result of one run and records its metrics.
+// It never logs the payload.
+func (w *Worker) logResult(ctx context.Context, msg Message, r result) {
+	outcome := "done"
+	took, dbTime := logging.Millis(r.took), logging.Millis(r.dbTime)
 	switch {
 	case r.err == nil:
-		w.logger.InfoContext(ctx, "message done", "duration", r.took)
+		w.logger.InfoContext(ctx, "message done", "duration_ms", took, "db_queries", r.queries, "db_ms", dbTime)
 	case r.stopped:
-		w.logger.InfoContext(ctx, "message stopped; it returns to the queue", "duration", r.took)
+		outcome = "stopped"
+		w.logger.InfoContext(ctx, "message stopped; it returns to the queue", "duration_ms", took, "db_queries", r.queries)
 	case r.dead:
+		outcome = "dead"
 		w.logger.ErrorContext(ctx, "message failed; it goes to the dead letter queue",
-			"duration", r.took, "error", r.err)
+			"duration_ms", took, "db_queries", r.queries, "error", r.err)
 	default:
+		outcome = "retry"
 		w.logger.WarnContext(ctx, "message failed; it will retry",
-			"duration", r.took, "error", r.err, "retry_in", r.delay)
+			"duration_ms", took, "db_queries", r.queries, "error", r.err, "retry_in_ms", logging.Millis(r.delay))
 	}
+	w.metrics.messages.Inc(msg.Type, outcome)
+	w.metrics.duration.Observe(r.took.Seconds(), msg.Type)
 }
 
 // logError logs err. It ignores a nil error and an error after the end of

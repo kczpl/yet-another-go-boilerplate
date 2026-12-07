@@ -16,6 +16,7 @@ import (
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/queue"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
@@ -67,7 +68,7 @@ func (b *logBuffer) String() string {
 
 // newWorker returns a worker on the test clock that polls every 10 ms.
 func newWorker(db *sql.DB, c *clock, logs io.Writer) *queue.Worker {
-	w := queue.NewWorker(db, logging.New(logs, slog.LevelInfo, logging.JSON))
+	w := queue.NewWorker(db, logging.New(logs, slog.LevelInfo, logging.JSON), nil)
 	queue.SetClock(w, c.Now)
 	queue.SetPollInterval(w, 10*time.Millisecond)
 	return w
@@ -455,7 +456,7 @@ func TestTwoProcessesClaimEachMessageOnce(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "test.db")
 	db := testdb.NewAt(t, path)
-	other, err := database.Open(t.Context(), path)
+	other, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -540,7 +541,7 @@ func TestHandleAndSchedulePanicOnBadRegistrations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			w := queue.NewWorker(nil, slog.New(slog.DiscardHandler))
+			w := queue.NewWorker(nil, slog.New(slog.DiscardHandler), nil)
 			w.Handle("test.a", time.Minute, noop)
 			defer func() {
 				if recover() == nil {
@@ -549,5 +550,34 @@ func TestHandleAndSchedulePanicOnBadRegistrations(t *testing.T) {
 			}()
 			tt.reg(w)
 		})
+	}
+}
+
+// TestResultsHaveMetricsAndQueryCounts checks the message metrics and the
+// summary record of a message: its duration and the queries of its
+// handler.
+func TestResultsHaveMetricsAndQueryCounts(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	send(t, db, "test.query", nil)
+	var logs logBuffer
+	reg := metrics.New()
+	w := queue.NewWorker(db, logging.New(&logs, slog.LevelInfo, logging.JSON), reg)
+	w.Handle("test.query", time.Minute, func(ctx context.Context, _ queue.Message) error {
+		_, err := db.ExecContext(ctx, "SELECT 1")
+		return err
+	})
+	runDue(t, w, 1)
+
+	if got := reg.Value("queue_messages_total", "test.query", "done"); got != 1 {
+		t.Errorf("queue_messages_total = %v, want 1", got)
+	}
+	if got := reg.Value("queue_message_duration_seconds", "test.query"); got != 1 {
+		t.Errorf("queue_message_duration_seconds count = %v, want 1", got)
+	}
+	for _, want := range []string{`"msg":"message done"`, `"duration_ms":`, `"db_ms":`, `"message_type":"test.query"`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the logs have no %s:\n%s", want, logs.String())
+		}
 	}
 }

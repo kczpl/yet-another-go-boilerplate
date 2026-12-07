@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -91,7 +92,7 @@ func TestRunMigrateCreatesTheSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Glob: %v", err)
 	}
-	db, err := database.Open(t.Context(), path)
+	db, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -128,7 +129,7 @@ func TestRunBackupCopiesTheDatabase(t *testing.T) {
 func TestRunBackupDoesNotMigrate(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "app.db")
-	db, err := database.Open(t.Context(), path)
+	db, err := database.Open(t.Context(), path, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -261,5 +262,66 @@ func TestRunServeStartsTheWorker(t *testing.T) {
 		if !strings.Contains(out.buf.String(), want) {
 			t.Errorf("output does not contain %q:\n%s", want, out.buf.String())
 		}
+	}
+}
+
+// TestRunLogsTheErrorThatStopsTheProcess checks that the error which ends
+// run reaches LOG_FILE. An agent reads that file, not the terminal.
+func TestRunLogsTheErrorThatStopsTheProcess(t *testing.T) {
+	t.Parallel()
+	logFile := filepath.Join(t.TempDir(), "api.jsonl")
+	getenv, _ := testEnv(t, map[string]string{"LOG_FILE": logFile})
+	file := filepath.Join(t.TempDir(), "backup.db")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := run(t.Context(), []string{"api", "backup", file}, getenv, io.Discard)
+	if err == nil {
+		t.Fatal("backup overwrote an existing file")
+	}
+	if _, logged := errors.AsType[loggedError](err); !logged {
+		t.Errorf("run returned %T, want a loggedError, so main does not print it again", err)
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		t.Errorf("err = %v, want it to wrap fs.ErrExist", err)
+	}
+	logs, readErr := os.ReadFile(logFile)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	for _, want := range []string{`"level":"ERROR"`, `"msg":"process failed"`, `"service":"backup"`, "file exists"} {
+		if !strings.Contains(string(logs), want) {
+			t.Errorf("LOG_FILE does not contain %s:\n%s", want, logs)
+		}
+	}
+}
+
+// TestRunServeFailsOnAPortInUse checks that a port in use stops the
+// startup before the "server started" record and before the worker.
+func TestRunServeFailsOnAPortInUse(t *testing.T) {
+	t.Parallel()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	getenv, _ := testEnv(t, map[string]string{"HOST": "127.0.0.1", "PORT": port})
+	out := &signalWriter{want: "process failed", seen: make(chan struct{})}
+
+	if err := run(t.Context(), []string{"api"}, getenv, out); err == nil {
+		t.Fatal("run served on a port in use")
+	}
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	logs := out.buf.String()
+	for _, unwanted := range []string{"server started", "worker started"} {
+		if strings.Contains(logs, unwanted) {
+			t.Errorf("the log reports %q for a port in use:\n%s", unwanted, logs)
+		}
+	}
+	if !strings.Contains(logs, `"msg":"process failed"`) {
+		t.Errorf("the log has no process failed record:\n%s", logs)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/chat"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/note"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/triage"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
@@ -52,8 +53,10 @@ const maxRequestBytes = 1 << 20
 // service, then call its Routes below. models serves the model calls; in
 // production it comes from NewModels. A feature gets only the providers
 // that it calls (models.LLM, models.SystemOne, or both), each with its
-// default model from cfg.
-func New(logger *slog.Logger, cfg config.Config, db *sql.DB, models Models) http.Handler {
+// default model from cfg. reg gets the request metrics and the model
+// metrics; a nil reg discards them.
+func New(logger *slog.Logger, cfg config.Config, db *sql.DB, models Models, reg *metrics.Registry) http.Handler {
+	models = observeModels(models, logger, reg)
 	users := user.NewService(user.NewRepo(db))
 	notes := note.NewService(note.NewRepo(db))
 	chats := chat.NewService(models.LLM, cfg.LLMModel)
@@ -82,7 +85,7 @@ func New(logger *slog.Logger, cfg config.Config, db *sql.DB, models Models) http
 	// (stdlib) is the CSRF guard: it rejects cross-origin non-GET requests
 	// by their Sec-Fetch-Site and Origin headers, so no tokens are
 	// necessary. Do not remove it.
-	var pageHandler http.Handler = pages
+	var pageHandler = web.RecordRoute(pages)
 	pageHandler = sessions.LoadIdentity(logger, pageHandler)
 	pageHandler = http.NewCrossOriginProtection().Handler(pageHandler)
 	pageHandler = web.PageHeaders(pageHandler)
@@ -90,10 +93,14 @@ func New(logger *slog.Logger, cfg config.Config, db *sql.DB, models Models) http
 	// The root mux keeps health probes and static assets outside the
 	// session and CSRF middleware: they are anonymous GETs and must not
 	// cost a database lookup.
+	// RecordRoute wraps each handler of the root mux, not the mux: the
+	// pattern "/" only passes the pages to their middleware. A request that
+	// the middleware stops (a CSRF rejection) then has the route
+	// "unmatched".
 	root := http.NewServeMux()
-	root.Handle("GET /livez", handleLivez())
-	root.Handle("GET /readyz", handleReadyz(db))
-	root.Handle("GET /static/", web.Static())
+	root.Handle("GET /livez", web.RecordRoute(handleLivez()))
+	root.Handle("GET /readyz", web.RecordRoute(handleReadyz(db)))
+	root.Handle("GET /static/", web.RecordRoute(web.Static()))
 	root.Handle("/", pageHandler)
 
 	// The outer middleware applies to every response, static assets and
@@ -104,7 +111,7 @@ func New(logger *slog.Logger, cfg config.Config, db *sql.DB, models Models) http
 	// the app (see security.md).
 	handler = web.SecureHeaders(handler, !cfg.Development())
 	handler = web.RecoverPanics(logger, handler)
-	handler = web.LogRequests(logger, handler)
+	handler = web.LogRequests(logger, web.NewHTTPMetrics(reg), handler)
 	return handler
 }
 

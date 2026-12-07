@@ -44,6 +44,7 @@ Built on two references:
 - [Build a feature](#build-a-feature)
 - [Work with models](#work-with-models)
 - [Background jobs](#background-jobs)
+- [Observability](#observability)
 - [Testing](#testing)
 - [Configuration](#configuration) · [Commands](#commands) · [Conventions](#conventions)
 - [Working with AI agents](#working-with-ai-agents) · [Renaming](#renaming) · [Before production](#before-production)
@@ -706,6 +707,60 @@ Know these limits before you depend on the queue:
   parallel handlers, a cancel operation, and an admin page. Add one only
   when a feature needs it.
 
+## Observability
+
+The app tells what it does in logs, metrics, and performance budgets.
+Everything uses the standard library. The details are in
+[`.agents/rules/observability.md`](.agents/rules/observability.md).
+
+**Logs.** Each record is one JSON line with one schema: `service`,
+`version`, `env`, `request_id` or `message_id`, `user_id`, and each
+duration as a number under a key that ends in `_ms`. Each request, each
+job message, and each model call writes one summary record:
+
+```json
+{"level":"INFO","msg":"request","service":"api","route":"GET /notes","status":200,
+ "duration_ms":0.14,"bytes":5120,"db_queries":2,"db_ms":0.08,"request_id":"FFRO…","user_id":"0199…"}
+```
+
+A query of 100 ms or more writes a `slow query` warning with its SQL
+(never its arguments). In SQLite, a slow `BEGIN IMMEDIATE` or a slow write
+is usually a wait for the write lock. A request of 1 s or more writes `slow request`. An error
+is never silent: each failed request and job writes an ERROR record with
+its id, and `log_records_total` counts it.
+
+**Metrics.** `/metrics` on the loopback debug listener serves the
+Prometheus text format: requests by route and status, durations, queries,
+the connection pool, the queue, model calls and tokens, log errors, and
+the Go runtime.
+
+**Debug.** `just app` also writes JSON logs to `.logs/api.jsonl` and
+serves `/metrics` on `localhost:6060`:
+
+```bash
+just errors        # the WARN and ERROR records, each with its request_id or message_id
+just trace <id>    # all records of one request or one job message
+just slow 100      # everything that took 100 ms or more
+just metrics       # the counters of the app
+```
+
+**Performance budgets.** `just budget` runs the full app on a real SQLite
+file with 10,000 notes and measures the p95 latency, the queries per
+request, and the memory per request of the main pages, the slow queries,
+the WARN and ERROR records, the heap, the binary size, and the assets.
+`perf/budgets.json` sets a ceiling for each value; a value above it fails
+`just ci`. The report compares each value with `perf/baseline.json`:
+
+| Metric | Baseline | This run | Impact | Ceiling | |
+|---|--:|--:|--:|--:|:-:|
+| GET /notes, 10,000 notes: p95 latency | 0.09 ms | 0.10 ms | +0.01 ms (+11.1%) | 2.00 ms | ✅ |
+| GET /notes, 10,000 notes: queries per request | 2 | 2 | 0 | 2 | ✅ |
+| Binary size | 13.9 MiB | 13.9 MiB | 0.0 MiB | 15.0 MiB | ✅ |
+
+The budgets show a coding agent what this project optimizes, and they
+give it a test that it can run. `just budget-accept` stores the values of
+the last run as the new baseline.
+
 ## Testing
 
 ```bash
@@ -783,11 +838,13 @@ stops the startup on a bad value.
 | Variable | Default | Notes |
 |---|---|---|
 | `ENVIRONMENT` | `production` | `development`, `staging`, or `production`. Unset means production: `DATABASE_PATH` is required, the cookie is `Secure`, and HSTS is on. The `just` recipes (also `just compose`) default to `development`. |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. `debug` also logs every SQL query. |
+| `LOG_FORMAT` | `text` in development, else `json` | `json` or `text`. |
+| `LOG_FILE` | – | Also write each record as a JSON line to this file. It starts empty at each start. `just app` uses `.logs/api.jsonl`. |
 | `HOST` / `PORT` | `localhost` / `8080` | The bind address. The Docker image sets `HOST=0.0.0.0`. |
 | `DATABASE_PATH` | – (development: `data/app.db`) | The path of the SQLite file. The app creates the file and its directory. The path must not contain `?`. The Docker image sets `/data/app.db`. Keep the file on a local disk. |
 | `CLIENT_IP_HEADER` | – | The header in which a trusted proxy sends the client address (`X-Forwarded-For`). The rate limits use its last address. Leave it empty without a proxy. `docker-compose.yml` sets `X-Forwarded-For`, because it opens the port only on 127.0.0.1. |
-| `DEBUG_ADDR` | – | A loopback `host:port` for pprof and expvar (`localhost:6060`). Never expose it. |
+| `DEBUG_ADDR` | – | A loopback `host:port` for `/metrics`, pprof, and expvar (`localhost:6060`). Never expose it. `just app` uses `localhost:6060`. |
 | `LLM_MODEL` | `fake/echo` | The default text model as `provider/model`. |
 | `SYSTEMONE_MODEL` | `fake/uniform` | The default System One model as `provider/model`. |
 | `ANTHROPIC_API_KEY` | – | Registers the `anthropic` provider. |
@@ -808,12 +865,16 @@ just adduser bob@example.com "Bob"    # create an account, prints the password
 just backup backup.db                 # a consistent copy of the database, also while the app runs
 just theme "#2563eb"                  # new accent color in style.css and the favicon
 just vulncheck                        # govulncheck
+just budget / budget-accept           # performance budgets / accept the new baseline
+just errors / trace <id> / slow 250   # read the logs of the running app
+just metrics                          # the metrics of the app
 ```
 
 `just ci` runs lint (`go vet`, `go fix -diff`, staticcheck, errcheck,
 exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
 gofmt), types, cognitive complexity (gocognit, at most 10), race tests
-on SQLite files in a random order (`-shuffle=on`), and govulncheck.
+on SQLite files in a random order (`-shuffle=on`), the performance
+budgets, and govulncheck.
 `.agents/rules/core.md` "Development Checks" explains each analyzer.
 The repository has no CI/CD pipeline, so
 run `just ci` before each commit. `tools.mod` pins the tool versions
@@ -835,6 +896,7 @@ ideas; the rules hold the details.
 | [`database.md`](.agents/rules/database.md) | repositories, SQL, times and ids, keyset pages, transactions, concurrency, the queue tables, backups, migrations |
 | [`testing.md`](.agents/rules/testing.md) | a real database per test, what to test where, the checks |
 | [`security.md`](.agents/rules/security.md) | sessions, passwords, CSRF, headers, rate limits, the production checklist |
+| [`observability.md`](.agents/rules/observability.md) | the log schema, errors that are never silent, metrics, debugging, the performance budgets |
 
 Third-party code (the SQLite driver, htmx, the Inter font, the vendored
 skills) is listed in [`docs/third-party.md`](docs/third-party.md).
