@@ -1,0 +1,87 @@
+import 'database.just'
+
+# Summarize the last 1000 requests by route.
+activity:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  just logs | jq -cR 'fromjson? | objects | select(.msg == "request" or .msg == "slow request")' |
+    tail -n 1000 | jq -sc '
+      group_by(.route)[] | sort_by(.duration_ms) | {
+        route: .[0].route,
+        requests: length,
+        status_4xx: map(select(.status >= 400 and .status < 500)) | length,
+        status_5xx: map(select(.status >= 500)) | length,
+        aborted: map(select(.aborted)) | length,
+        p95_ms: .[(length * 0.95 | ceil) - 1].duration_ms,
+        max_db_queries: map(.db_queries) | max,
+        max_db_ms: map(.db_ms) | max,
+        slowest_request_id: .[-1].request_id
+      }'
+
+# Show warnings and errors. Pass a request_id or message_id to just trace.
+errors:
+  @just logs | jq -cR 'fromjson? | select(.level == "WARN" or .level == "ERROR")'
+
+# Show the requests, queries, jobs, and model calls that took at least ms
+# milliseconds.
+slow ms="250":
+  @just logs | jq -cR --argjson ms "$1" 'fromjson? | select((.duration_ms // 0) >= $ms)'
+
+# Show all records of one request (request_id) or one job message
+# (message_id).
+trace id:
+  @just logs | jq -cR --arg id "$1" 'fromjson? | select(.request_id == $id or ((.message_id // "") | tostring) == $id)'
+
+# Print the metrics of the process on the debug port.
+metrics port="6060":
+  @curl -fsS "http://localhost:$1/metrics" | grep -v '^#'
+
+# Build the production binary.
+build:
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/api ./cmd/api
+
+# Run the tests on a real database without the result cache.
+# The tests run in a random order, so a test cannot depend on another test.
+# A failed run prints its seed: just test -shuffle=<seed> runs that order again.
+test *flags: _test-db
+  go test -race -count=1 -shuffle=on ./... "$@"
+
+# Measure the performance budgets and print the report.
+budget: _test-db
+  #!/usr/bin/env bash
+  set -euo pipefail
+  rm -f perf/report.md perf/results.json
+  status=0
+  PERF_BUDGETS=1 go test -count=1 -run '^TestPerformanceBudgets$' ./internal/app || status=$?
+  if [ -f perf/report.md ]; then cat perf/report.md; fi
+  exit $status
+
+# Accept the values of the last budget run as the new baseline. Commit
+# perf/baseline.json with the change that moved the values.
+budget-accept:
+  cp perf/results.json perf/baseline.json
+  @echo "perf/baseline.json updated"
+
+# Run all project checks before each commit.
+ci: lint types complexity build test budget vulncheck
+
+# Apply the migrations. App startup also applies them.
+migrate:
+  ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api migrate
+
+# Create an account and print its generated password.
+adduser email name:
+  ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api adduser "$1" "$2"
+
+# Create a migration file. Use a name such as create_toys_table.
+makemigration name:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  if [[ ! "$1" =~ ^[a-z][a-z0-9_]*$ ]]; then
+    echo "Use lowercase letters, digits, and underscores for the migration name." >&2
+    exit 1
+  fi
+  file="migrations/$(date -u +%Y%m%d%H%M%S)_$1.sql"
+  set -o noclobber
+  printf -- '-- Write SQL that moves the schema forward.\n-- Never edit an applied file. Add a new file instead.\n\n' > "$file"
+  echo "created $file"

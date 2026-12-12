@@ -33,12 +33,12 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 - A feature owns the URL prefix that matches its package name
   (`note` → `/notes`, `chat` → `/chat`, `triage` → `/triage`). The
   account feature owns `/`, `/login`, and `/me`;
-  auth owns `/logout`. `app.New` registers infrastructure paths:
+  auth owns `/logout`. `newHandler` registers infrastructure paths:
   `/livez`, `/readyz`, `/static/`, and the `"/"` catch-all that turns every
   unmatched request into the unified 404. The catch-all sits behind the
   CSRF guard, so a cross-origin POST to an unknown path gets 403, not
   404 — tests must expect that.
-- The middleware chain lives only in `app.New`. Keep this order (outermost
+- The middleware chain lives only in `newHandler`. Keep this order (outermost
   first): `LogRequests` → `RecoverPanics` → `SecureHeaders` →
   `MaxBytesHandler` → outer mux (`/livez`, `/readyz`, `/static/`) →
   `PageHeaders` → `CrossOriginProtection` → `LoadIdentity` → pages mux.
@@ -56,7 +56,7 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
   A deploy does not clear a browser cache. PageHeaders sets `no-store` and
   `Vary: HX-Request, Accept` on dynamic responses, including auth redirects.
 - A rate limit wraps the handler inside the error adapter:
-  `web.E(logger, limiter.Limit(handleLogin(...)))`. `app.New` constructs
+  `web.E(logger, limiter.Limit(handleLogin(...)))`. `newHandler` constructs
   each `web.RateLimiter` and passes it to `Routes`, so all limits and
   `CLIENT_IP_HEADER` stay in one place. A limited request gets 429 with
   `Retry-After` through `RespondError`. See security.md.
@@ -89,7 +89,7 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
   or headers directly. Behind `RequireIdentity` the identity always exists.
 - Page-data structs live next to their handlers and embed `web.Page`.
   Set `LoggedIn` explicitly per handler.
-- The probe handlers `handleLivez` and `handleReadyz` in `app.New` are the
+- The probe handlers `handleLivez` and `handleReadyz` in `newHandler` are the
   only plain `http.Handler` values: probes repeat every few seconds and
   must not go through error logging.
 - A list page reads its keyset cursor from the query string
@@ -255,7 +255,7 @@ Progressive enhancement — every flow must work without JavaScript:
 - Migrations run on startup (idempotent) under an advisory lock, so
   parallel replicas can boot safely.
 - `DEBUG_ADDR` starts a second listener with `/metrics`, pprof, and
-  expvar (`cmd/api/debug.go`) in the API and in the worker.
+  expvar (`internal/platform/debug/debug.go`) in the API and in the worker.
   `Config.Validate` accepts only a loopback address. The listener opens
   before the main server starts, so a bad address stops the startup. A
   later error of the listener goes to the error log and does not stop the

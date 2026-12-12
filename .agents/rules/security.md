@@ -134,12 +134,12 @@ purpose.
   message per 5 seconds. A System One call is short, so the limit is
   higher than the chat limit. The service caps the message length.
 - Put a new limiter on each endpoint that is expensive or that guesses a
-  secret. Construct it in `app.New` and pass it to `Routes`.
+  secret. Construct it in `newHandler` and pass it to `Routes`.
 
 ## Debug Listener
 
 - `DEBUG_ADDR` starts `/metrics`, pprof, and expvar on a second listener
-  (`cmd/api/debug.go`) in the API and in the worker. `Config.Validate` accepts only a loopback address
+  (`internal/platform/debug/debug.go`) in the API and in the worker. `Config.Validate` accepts only a loopback address
   (`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`). The profiles show memory contents
   and internal state, so never expose this listener through the proxy or a
   published container port. Reach it with `kubectl port-forward` or SSH.

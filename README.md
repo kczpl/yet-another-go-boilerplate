@@ -24,25 +24,13 @@ Mistral, xAI, local servers, TypeSafe) calls its API with `net/http` and
 uses no SDK. `go.mod` pins the Go version, and the Dockerfile uses the
 same one.
 
-<!-- template-only -->
-## Start a project
+## Starting a new project
 
-Use `main` for PostgreSQL and a separate PgQue worker. Use `sqlite` for
-a single process on one host. Run one of these commands in a clone of
-this repository. Each creates a new directory and an independent Git
-repository with its own module path.
-
-```bash
-just new main example.org/orders ../orders
-just new sqlite example.org/notebook ../notebook
-```
-
-Open the new directory and follow **Quickstart**. The generator uses the
-committed local branch or the fetched remote branch if there is no local
-copy. It leaves local edits, secrets and database files behind.
-See [Maintain both templates](template/README.md) for `just core-check`,
-`just core-pick` and `just templates`.
-<!-- end-template -->
+This branch is the complete PostgreSQL application. Give the agent the
+repository URL, the `postgres` branch, the new Go module path and an
+empty destination. Follow [AGENTS.md](AGENTS.md#starting-a-new-project)
+to export the committed files and run the checks. The new project needs
+no other template branch.
 
 Built on two references:
 
@@ -101,7 +89,7 @@ the code easy to read for a person and easy to change for a coding agent.
   One package holds one feature: its types, rules, SQL, handlers, and
   templates. There are no `services/`, `handlers/`, or `models/` packages.
 - **Explicit wiring.** There is no DI container, no `init()`, and no
-  global state. `app.New` constructs everything. A new dependency is a new
+  global state. `app.New` builds the repositories and passes them to `newHandler`. A new dependency is a new
   constructor parameter, so the compiler finds every call site.
 - **Fail closed.** An unset `ENVIRONMENT` means production. A bad config
   value, or a model without its key, stops the startup with a clear
@@ -141,7 +129,9 @@ migrations/         embedded SQL migrations, applied on startup (append-only, ti
                     one of them installs PgQue
 internal/
   platform/         shared infrastructure — features import it, it imports no feature
-    config/         env-driven configuration
+    config/         common settings and database configuration
+    debug/          private listener for metrics, pprof and expvar
+    metrics/        counters, gauges and histograms in Prometheus format
     database/       pgx pool + embedded SQL migrator
     logging/        slog construction + context-carried log attributes
     queue/          background jobs on PgQue: consumers, retries, schedules, one active worker
@@ -149,7 +139,7 @@ internal/
                     chatcompletions/ (Mistral, xAI, local servers); both on net/http
     systemone/      provider-neutral core for System One models; typesafe/ (net/http)
     web/            layout, rendering, errors, middleware, rate limiter, SSE, static assets
-  app/              composition: app.New wires the routes, NewWorker wires the jobs
+  app/              composition: newHandler wires the routes, NewWorker wires the jobs
   auth/             sessions: cookie ↔ hashed token in the database; hourly cleanup job
   user/             example feature: login, /me dashboard
   note/             example feature: a list with keyset pages — the one to copy
@@ -194,7 +184,7 @@ request
       → http.go → service.go → repository.go ← postgres.go → PostgreSQL
 ```
 
-The whole chain lives in one function, `app.New`
+The middleware chain lives in `newHandler`
 ([`internal/app/app.go`](internal/app/app.go)). Tests build the same
 handler as production, so the tests also cover the middleware, sessions,
 and CSRF.
@@ -221,11 +211,11 @@ cmd/api ──► app ──► features (user, note, chat, triage) ──► au
 
 - Features import `auth` and `platform`. Features never import each other.
 - `platform` imports no feature.
-- `app` is the only package that imports everything. `app.New` wires the
+- `app` is the only package that imports everything. `newHandler` wires the
   routes, and `app.NewWorker` wires the background jobs.
 
 When feature A needs the logic of feature B, A declares a small interface
-with only the methods that it calls. `app.New` passes B's service in. When
+with only the methods that it calls. `newHandler` passes B's service in. When
 a page needs the HTML of another feature, the browser loads it with htmx
 (`hx-get`). The `/me` dashboard shows its cards this way.
 
@@ -274,10 +264,13 @@ This walkthrough adds a `toy` feature. The full checklist is in
 
    A handler answers an htmx request with a fragment and a plain form
    with a redirect, so the page works with and without JavaScript.
-6. **Wiring.** Add two lines to `app.New`:
+6. **Wiring.** Add `toys toy.Repository` to `repositories` in
+   `internal/app/app.go`. Set `toys: toy.NewRepo(db)` in
+   `internal/app/database.go`. Connect the service and its routes in
+   `newHandler` in `internal/app/app.go`.
 
    ```go
-   toys := toy.NewService(toy.NewRepo(pool))
+   toys := toy.NewService(repos.toys)
    toy.Routes(pages, logger, toys)
    ```
 
@@ -369,7 +362,7 @@ func (s *Service) Stream(ctx context.Context, question string, onText func(strin
 }
 ```
 
-`app.New` passes the provider and the default model to the constructor:
+`newHandler` passes the provider and the default model to the constructor:
 `chat.NewService(models.LLM, cfg.LLMModel)`. When one feature needs a
 different model, add a config field such as `SUMMARY_MODEL`.
 
@@ -384,7 +377,7 @@ the guards that a model feature needs:
 - **Timeout.** Each call has its own `context.WithTimeout`. The call also
   stops when the client leaves.
 - **Rate limit.** Each model endpoint has its own `web.RateLimiter` in
-  `app.New`: chat allows 5 questions at once, then 1 every 10 seconds.
+  `newHandler`: chat allows 5 questions at once, then 1 every 10 seconds.
 - **No transactions.** Never call a model inside a database transaction.
   Call the model first, then write the result.
 - **No hidden retries.** The adapters do not retry. A rate limit or an
@@ -537,7 +530,7 @@ func Jobs(w *queue.Worker, svc *Service) {
 
 `app.NewWorker` ([`internal/app/worker.go`](internal/app/worker.go)) calls
 the `Jobs` function of each feature. It is the wiring point of the jobs, as
-`app.New` is the wiring point of the routes.
+`newHandler` connects the routes.
 
 ### Retries, schedules, and shutdown
 

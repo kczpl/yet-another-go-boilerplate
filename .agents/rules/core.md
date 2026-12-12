@@ -79,8 +79,9 @@ in `database.just`. The root `justfile` contains the common checks.
    Mirror value `CHECK`s in Go constants.
 2. Copy `internal/note/` to `internal/<name>/`. Rename the types. Write the
    SQL. Keep the file split above.
-3. Register the feature in `internal/app/app.go`: construct the service,
-   call `<name>.Routes(...)` on the pages mux.
+3. Add the repository interface to `repositories` in `internal/app/app.go`.
+   Construct its adapter in `internal/app/database.go`. Connect the service
+   and its routes in `newHandler` in `internal/app/app.go`.
 4. Wrap every authenticated route with `auth.RequireIdentity` inside
    `Routes` (see http.md).
 5. Write `service_test.go` (business rules + SQL) and add
@@ -103,7 +104,7 @@ One) when the feature calls a model. Such a feature also needs:
   `triage.NewService(models.SystemOne, cfg.SystemOneModel)`.
 - Its prompt or its questions, the input caps, and the timeout of the
   call in `service.go` (see Call a Model).
-- A `web.RateLimiter` from `app.New`, because each call costs money.
+- A `web.RateLimiter` from `newHandler`, because each call costs money.
 - Service tests with a stub `Provider` and HTTP tests with the fake
   model (see testing.md).
 
@@ -141,7 +142,7 @@ the service:
 - UI composition between features happens in the browser (htmx `hx-get`
   embed — see http.md), never through Go imports.
 - When feature A needs feature B's **logic**, A declares a small
-  consumer-side interface next to its `Service`, and `app.New` passes B's
+  consumer-side interface next to its `Service`, and `newHandler` passes B's
   service in. This is the same shape as `Repository`:
 
   ```go
@@ -153,7 +154,7 @@ the service:
   func NewService(repo Repository, users UserDirectory) *Service { ... }
 
   // internal/app/app.go — user.Service satisfies it implicitly.
-  orders := order.NewService(order.NewRepo(pool), users)
+  orders := order.NewService(repos.orders, users)
   ```
 
   Keep the interface minimal: only the methods A calls. Frequent calls
@@ -162,6 +163,11 @@ the service:
 - Review cross-feature transaction needs explicitly (see database.md).
 
 ## Dependency Injection
+
+- `app.New` in `internal/app/database.go` creates the repositories.
+  `newHandler` in `internal/app/app.go` connects the services and routes.
+- Put common settings in `internal/platform/config/settings.go` and
+  database settings in `internal/platform/config/config.go`.
 
 - Explicit constructor injection only: `NewRepo(pool)`, `NewService(repo)`,
   `app.New(logger, cfg, pool, models, reg)`. Adding a dependency means
@@ -277,7 +283,7 @@ the service:
   holds a connection and its locks for the whole call.
 - Check the output of a model like user input. `triage.decide` rejects an
   unknown option and a probability outside 0..1.
-- `app.New` wraps each provider (`internal/app/observe.go`), so each call
+- `newHandler` wraps each provider (`internal/app/observe.go`), so each call
   writes one `model call` record and the model metrics: the model, the
   duration, the token counts, and the outcome. A feature does not log its
   calls itself. Never log a key, a prompt, a state, or an answer.
@@ -514,8 +520,7 @@ This template optimizes for readability and agentic editing, not DRY:
 
 - `just architecture` runs the import tests in
   `internal/app/architecture_test.go`. It needs no database. `just lint`
-  runs it first. It reads the Go imports in `cmd`, `internal`, and
-  `migrations`, including tests and files with build tags. New features
+  runs it first. It reads the Go imports in the project, including tests and files with build tags. New features
   need no entry in a list.
 - A feature can use the provider interfaces. Only the app selects a
   provider. Keep driver imports in the repository and its test files.
@@ -553,7 +558,7 @@ This template optimizes for readability and agentic editing, not DRY:
     run `go mod tidy`. Do not run it on `tools.mod`: it then adds the
     application modules to `tools.mod`. `go mod verify` checks the module
     cache against `go.sum`.
-- `just ci` runs lint, types, complexity, race tests, the performance
+- `just ci` runs lint, types, complexity, build, race tests, the performance
   budgets (`just budget`, see observability.md), and govulncheck.
   The `tool` directives in `tools.mod` pin the tool versions, and
   `tools.sum` holds their checksums. The justfile runs each tool with

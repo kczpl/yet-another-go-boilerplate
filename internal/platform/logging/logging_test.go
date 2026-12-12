@@ -125,3 +125,11 @@ func TestNewWritesAJSONCopy(t *testing.T) {
 		t.Errorf("JSON copy = %v", line)
 	}
 }
+
+func TestVersion(t *testing.T) {
+	t.Parallel()
+	version := logging.Version()
+	if version == "" || version == "(devel)" || strings.ContainsAny(version, " \n\t") {
+		t.Errorf("invalid log version %q", version)
+	}
+}

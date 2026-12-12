@@ -1,4 +1,5 @@
-package main
+// Package debug serves the private metrics and profiles of a process.
+package debug
 
 import (
 	"errors"
@@ -13,12 +14,12 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
-// startDebugServer serves h on addr. Config.Validate accepts only a
+// StartServer serves h on addr. Config.Validate accepts only a
 // loopback addr, because the profiles show internal data. The function
 // opens the listener before it returns, so a bad addr stops the startup.
 // The listener is optional, so a later serve error does not stop the
 // process: it goes to the error log.
-func startDebugServer(addr string, h http.Handler, logger *slog.Logger) (*http.Server, error) {
+func StartServer(addr string, h http.Handler, logger *slog.Logger) (*http.Server, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("listening on the debug address: %w", err)
@@ -34,12 +35,12 @@ func startDebugServer(addr string, h http.Handler, logger *slog.Logger) (*http.S
 	return srv, nil
 }
 
-// debugHandler serves the metrics of reg in the Prometheus text format
+// Handler serves the metrics of reg in the Prometheus text format
 // (/metrics), the runtime profiles (pprof), and the expvar variables,
 // which include the memory statistics. The pprof and expvar imports also
 // register their routes on http.DefaultServeMux. The app never serves
 // that mux, so only the debug listener exposes them.
-func debugHandler(reg *metrics.Registry) http.Handler {
+func Handler(reg *metrics.Registry) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", reg.Handler())
 	// The patterns have no method, because Symbol also accepts POST.

@@ -8,14 +8,24 @@ the standard library, performance budgets, and tests against a real
 database. There are no frameworks, no ORM, and no DI container: `internal/app` wires
 everything explicitly.
 
-<!-- template-only -->
-This repository has two templates. `main` uses PostgreSQL. `sqlite` uses
-SQLite. See [the maintenance guide](template/README.md) and the shared
-paths in `template/core.sh`. Keep the shared files identical. Run
-`just core-check <other-ref>` to find differences. Tell the user when a
-fix applies to both. Only transfer a change at the user's request.
-Use `just core-pick <commit>` for the shared files. Test each variant.
-<!-- end-template -->
+## Starting a new project
+
+Use the branch from the request. Choose `postgres` for PostgreSQL or
+`sqlite` for SQLite. The `main` branch contains the shared packages only.
+
+1. Clone the selected application branch in a temporary directory, or
+   use a local checkout of that branch. Verify the branch before export.
+2. Export `git archive HEAD` into a new empty directory. Never copy a
+   working directory, its Git history, local secrets or database files.
+3. Change the module name in `go.mod` and `tools.mod`, all Go imports
+   and references in the docs. Keep the agent rules, tests and tool pins.
+4. Initialize a new Git repository in the destination. Run `just fmt`
+   and `just ci` there. Follow the application README for startup.
+
+If this checkout has a `maintenance/` directory, change shared code on
+`main`. Merge it into the application branches on request. Check each
+application with `just ci` and the three branches with `just templates`.
+These branch checks apply only to the template repository.
 
 This file is for coding agents. `README.md` explains the same project to
 people. The rules in `.agents/rules/` are the single source of truth; when
@@ -85,8 +95,8 @@ the details.
 | Stream a response (SSE) | http.md "Streaming (SSE)" | `internal/chat/http.go`, `internal/platform/web/sse.go` |
 | Change the schema | database.md "Migrations" | `just makemigration <name>` |
 | Write a list query | database.md "Queries at Scale" | `note.Service.List`, `note.Repo.ListByUser` |
-| Call another feature's logic | core.md "Dependency Direction" | a consumer-side interface, wired in `app.New` |
-| Add a config variable | core.md "Dependency Injection" | `internal/platform/config/config.go` |
+| Call another feature's logic | core.md "Dependency Direction" | a consumer-side interface, wired in `newHandler` |
+| Add a config variable | core.md "Dependency Injection" | `internal/platform/config/settings.go` |
 | Add a rate limit | security.md "Rate Limits" | `internal/app/app.go` |
 | Write or fix tests | testing.md | `internal/app/client_test.go`, `internal/note/service_test.go` |
 | Touch sessions, passwords, headers, CSRF | security.md | `internal/auth/`, `internal/user/password.go` |
@@ -132,7 +142,7 @@ A task is done only when all these checks pass:
    its ceiling in `perf/budgets.json`. Put the report in the pull request
    when a value changes.
 
-`just ci` runs all of these plus govulncheck. When a template, `style.css`, or an
+`just ci` also builds the production binary and runs govulncheck. When a template, `style.css`, or an
 htmx flow changes, also check the page in a browser, in the light and the
 dark theme: httptest cannot see a CSP
 violation or a broken swap. When a check cannot run (for example, Docker
@@ -201,6 +211,7 @@ perf/             budgets.json (ceilings), baseline.json (accepted values)
 internal/
   platform/       shared infrastructure; imports no feature
     config/       Config, Load(getenv), Validate
+    debug/        private listener for metrics, pprof and expvar
     database/     pgx pool + migrator
     logging/      slog, the log schema, context-carried attributes, work stats
     metrics/      counters, gauges, histograms; the Prometheus text format
@@ -212,7 +223,7 @@ internal/
     systemone/    System One models: Provider, Router, Fake; typesafe/
     web/          templates, errors, middleware, rate limiter, SSE, assets
                   (style.css, the Inter fonts, htmx)
-  app/            the only wiring point: app.New (routes), NewWorker (jobs);
+  app/            the only wiring point: newHandler (routes), NewWorker (jobs);
                   models.go: model providers
   auth/           sessions; knows users only as ids; jobs.go: hourly cleanup
   user/           login + the /me dashboard
@@ -232,7 +243,7 @@ just test            # starts postgres-test, runs go test -race -shuffle=on ./..
 just test -run TestNotes   # extra arguments go to go test
 just budget          # performance budgets; prints the report table
 just budget-accept   # accept the last budget run as the new baseline
-just ci              # lint + types + complexity + test + budget + vulncheck
+just ci              # lint + types + complexity + build + test + budget + vulncheck
 just activity        # Summarize the last 1000 requests by route.
 just errors          # WARN and ERROR records of the running app
 just trace <id>      # all records of one request_id or message_id

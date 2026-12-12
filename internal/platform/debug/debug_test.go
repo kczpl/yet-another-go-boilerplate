@@ -1,4 +1,4 @@
-package main
+package debug
 
 import (
 	"log/slog"
@@ -12,7 +12,7 @@ import (
 
 func TestDebugHandler(t *testing.T) {
 	t.Parallel()
-	h := debugHandler(metrics.New())
+	h := Handler(metrics.New())
 	for _, path := range []string{
 		"/metrics",
 		"/debug/pprof/",
@@ -36,14 +36,14 @@ func TestDebugHandler(t *testing.T) {
 func TestStartDebugServerFailsFast(t *testing.T) {
 	t.Parallel()
 	logger := slog.New(slog.DiscardHandler)
-	srv, err := startDebugServer("127.0.0.1:0", http.NotFoundHandler(), logger)
+	srv, err := StartServer("127.0.0.1:0", http.NotFoundHandler(), logger)
 	if err != nil {
 		t.Fatalf("start on a free port: %v", err)
 	}
 	t.Cleanup(func() { _ = srv.Close() })
 
 	// A bad address must fail at startup, not later in the background.
-	if _, err := startDebugServer("256.0.0.1:0", http.NotFoundHandler(), logger); err == nil {
+	if _, err := StartServer("256.0.0.1:0", http.NotFoundHandler(), logger); err == nil {
 		t.Fatal("started on a bad address")
 	}
 }

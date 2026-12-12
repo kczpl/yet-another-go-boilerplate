@@ -24,6 +24,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/debug"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
@@ -101,7 +102,7 @@ func start(ctx context.Context, name string, cmd command, e env) error {
 	}
 	// Only the long-running processes serve the debug listener.
 	if e.cfg.DebugAddr != "" && (name == "api" || name == "worker") {
-		debugSrv, err := startDebugServer(e.cfg.DebugAddr, debugHandler(e.reg), e.logger)
+		debugSrv, err := debug.StartServer(e.cfg.DebugAddr, debug.Handler(e.reg), e.logger)
 		if err != nil {
 			return err
 		}
