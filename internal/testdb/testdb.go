@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/migrations"
 )
 
@@ -42,4 +44,40 @@ func NewAt(t *testing.T, path string) *sql.DB {
 		t.Fatalf("migrating test database: %v", err)
 	}
 	return db
+}
+
+// NewObserved traces the queries of a test after the migrations.
+func NewObserved(t *testing.T, logger *slog.Logger, reg *metrics.Registry) *sql.DB {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.db")
+	Close(t, NewAt(t, path))
+	db, err := database.Open(t.Context(), path, logger, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { Close(t, db) })
+	return db
+}
+
+// Close disconnects the test database to simulate an outage.
+func Close(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// SeedUser inserts an owner for a test and returns the user id.
+func SeedUser(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	// A random id and email let one test seed many users.
+	id := uuid.NewV7().String()
+	_, err := db.ExecContext(t.Context(), `
+		INSERT INTO users (id, email, name, password_hash)
+		VALUES (@id, @id || '@example.com', 'Test User', 'x')`,
+		sql.Named("id", id))
+	if err != nil {
+		t.Fatalf("seeding user: %v", err)
+	}
+	return id
 }

@@ -1,33 +1,15 @@
 package auth_test
 
 import (
-	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/auth"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
-
-// seedUser inserts a user row directly, because auth tests must not depend
-// on the user package.
-func seedUser(t *testing.T, db *sql.DB) string {
-	t.Helper()
-	// A random id and email let one test seed many users.
-	id := uuid.NewV7().String()
-	_, err := db.ExecContext(t.Context(), `
-		INSERT INTO users (id, email, name, password_hash)
-		VALUES (@id, @id || '@example.com', 'Auth Test', 'x')`,
-		sql.Named("id", id))
-	if err != nil {
-		t.Fatalf("seeding user: %v", err)
-	}
-	return id
-}
 
 // startSession runs Start and returns the session cookie that Start set.
 func startSession(t *testing.T, svc *auth.Service, userID string) *http.Cookie {
@@ -55,7 +37,7 @@ func TestSessionLifecycle(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
 	svc := auth.NewService(auth.NewRepo(db), time.Hour, true)
-	userID := seedUser(t, db)
+	userID := testdb.SeedUser(t, db)
 
 	cookie := startSession(t, svc, userID)
 
@@ -112,7 +94,7 @@ func TestIdentifyRejectsBadTokens(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
 	svc := auth.NewService(auth.NewRepo(db), time.Hour, false)
-	userID := seedUser(t, db)
+	userID := testdb.SeedUser(t, db)
 	startSession(t, svc, userID)
 
 	tests := []struct {
@@ -136,7 +118,7 @@ func TestIdentifyRejectsBadTokens(t *testing.T) {
 func TestIdentifyRejectsExpiredSession(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
-	userID := seedUser(t, db)
+	userID := testdb.SeedUser(t, db)
 
 	// A service with a negative TTL writes sessions that are already
 	// expired.
@@ -152,18 +134,11 @@ func TestIdentifyRejectsExpiredSession(t *testing.T) {
 func TestDeleteExpiredRemovesOnlyExpiredSessions(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
-	owner := seedUser(t, db)
+	owner := testdb.SeedUser(t, db)
 	// The expired rows belong to another user, so the session cap of
 	// owner does not remove them. 1005 rows need two cleanup batches.
-	other := seedUser(t, db)
-	_, err := db.ExecContext(t.Context(), `
-		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1005)
-		INSERT INTO sessions (token_hash, user_id, expires_at)
-		SELECT printf('%064x', i), @user_id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour') FROM n`,
-		sql.Named("user_id", other))
-	if err != nil {
-		t.Fatalf("seeding expired sessions: %v", err)
-	}
+	other := testdb.SeedUser(t, db)
+	seedExpiredSessions(t, db, other)
 	svc := auth.NewService(auth.NewRepo(db), time.Hour, false)
 	cookie := startSession(t, svc, owner)
 
@@ -171,11 +146,7 @@ func TestDeleteExpiredRemovesOnlyExpiredSessions(t *testing.T) {
 	if err != nil || deleted != 1005 {
 		t.Fatalf("DeleteExpired = %d, %v; want 1005, nil", deleted, err)
 	}
-	var expired int
-	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM sessions WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')").Scan(&expired); err != nil {
-		t.Fatalf("counting expired sessions: %v", err)
-	}
-	if expired != 0 {
+	if expired := countExpired(t, db); expired != 0 {
 		t.Errorf("expired rows = %d, want 0", expired)
 	}
 	if _, err := svc.Identify(t.Context(), requestWith(cookie)); err != nil {
@@ -187,8 +158,8 @@ func TestStartCapsSessionsPerUser(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
 	svc := auth.NewService(auth.NewRepo(db), time.Hour, false)
-	owner := seedUser(t, db)
-	other := seedUser(t, db)
+	owner := testdb.SeedUser(t, db)
+	other := testdb.SeedUser(t, db)
 	otherCookie := startSession(t, svc, other)
 
 	var cookies []*http.Cookie
@@ -196,11 +167,7 @@ func TestStartCapsSessionsPerUser(t *testing.T) {
 		cookies = append(cookies, startSession(t, svc, owner))
 	}
 
-	var count int
-	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM sessions WHERE user_id = ?", owner).Scan(&count); err != nil {
-		t.Fatalf("counting sessions: %v", err)
-	}
-	if count != 10 {
+	if count := countSessions(t, db, owner); count != 10 {
 		t.Fatalf("sessions = %d, want the cap of 10", count)
 	}
 	// The oldest sessions go first. The newest session always stays.
@@ -216,5 +183,32 @@ func TestStartCapsSessionsPerUser(t *testing.T) {
 	// The cap counts per user.
 	if _, err := svc.Identify(t.Context(), requestWith(otherCookie)); err != nil {
 		t.Errorf("session of another user = %v, want valid", err)
+	}
+}
+
+func TestConcurrentLoginsRespectSessionCap(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	svc := auth.NewService(auth.NewRepo(db), time.Hour, true)
+	owner := testdb.SeedUser(t, db)
+	for range 10 {
+		startSession(t, svc, owner)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 12)
+	for range cap(results) {
+		go func() {
+			<-start
+			results <- svc.Start(t.Context(), httptest.NewRecorder(), owner)
+		}()
+	}
+	close(start)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Errorf("concurrent Start: %v", err)
+		}
+	}
+	if count := countSessions(t, db, owner); count != 10 {
+		t.Errorf("sessions after concurrent logins = %d, want 10", count)
 	}
 }

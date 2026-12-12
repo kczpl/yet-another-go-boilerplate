@@ -22,6 +22,14 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
+// DB is the concrete connection pool that the app passes to each repository.
+type DB = sql.DB
+
+// Ping checks the connection for the readiness probe.
+func Ping(ctx context.Context, db *DB) error {
+	return db.PingContext(ctx)
+}
+
 // TimeLayout is the text form of every timestamp in the database: UTC,
 // with milliseconds, and always the same length. Text in this form sorts
 // in time order, so SQL can compare and index it. The SQL expression

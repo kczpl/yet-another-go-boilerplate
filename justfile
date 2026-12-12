@@ -15,30 +15,8 @@ forbidden_log_keys := "password,password_hash,token,session_id,cookie,authorizat
 default:
   @just --list
 
-# Start the app in Docker. The SQLite file lives in the app_data volume.
-# Compose defaults to production, so this local recipe uses development
-# when .env and the shell do not set ENVIRONMENT.
-compose:
-  ENVIRONMENT="${ENVIRONMENT:-development}" docker compose up --build api
-
-# Run the app on the host: the HTTP server and the background worker in
-# one process. The SQLite file is data/app.db. The host recipes use
-# ENVIRONMENT=development when .env and the shell do not set it, because
-# the app defaults to production. The app also writes JSON log lines to
-# .logs/api.jsonl and serves /metrics on localhost:6060.
-app:
-  ENVIRONMENT="${ENVIRONMENT:-development}" LOG_FILE="${LOG_FILE:-.logs/api.jsonl}" DEBUG_ADDR="${DEBUG_ADDR:-localhost:6060}" go run ./cmd/api
-
-# Print the log records of the running app as JSON lines: the file of
-# `just app`, or else the logs of `just compose`.
-logs:
-  #!/usr/bin/env bash
-  set -euo pipefail
-  if compgen -G ".logs/*.jsonl" > /dev/null; then
-    cat .logs/*.jsonl
-  else
-    docker compose logs --no-color --no-log-prefix api
-  fi
+import 'database.just'
+import 'template/recipes.just'
 
 # Summarize the last 1000 requests by route.
 activity:
@@ -72,7 +50,7 @@ slow ms="250":
 trace id:
   @just logs | jq -cR --arg id "$1" 'fromjson? | select(.request_id == $id or ((.message_id // "") | tostring) == $id)'
 
-# Print the metrics of the app (the API and the worker in one process).
+# Print the metrics of the process on the debug port.
 metrics port="6060":
   @curl -fsS "http://localhost:$1/metrics" | grep -v '^#'
 
@@ -100,8 +78,9 @@ architecture:
 #   mix of key-value pairs and slog.Attr, and no forbidden key.
 # - deadcode finds a function that main and the tests do not reach.
 #   Remove the function.
-# - go mod tidy -diff fails when go.mod or go.sum needs a change: run
-#   go mod tidy. go mod verify checks the module cache against go.sum.
+# - go mod tidy -diff fails when go.mod or go.sum needs a change.
+
+# Check the imports, Go code, modules and format.
 lint: architecture
   go vet ./...
   go fix -diff ./...
@@ -114,7 +93,7 @@ lint: architecture
   go mod verify
   @unformatted="$(gofmt -l .)"; if [ -n "$unformatted" ]; then echo "gofmt needed:"; echo "$unformatted"; exit 1; fi
 
-# Compile all packages and tests without running them.
+# Compile all packages and tests without a database.
 types:
   go test -race -run '^$' ./...
 
@@ -122,17 +101,14 @@ types:
 complexity:
   {{tool}} gocognit -test=false -exact-recursion -over 10 cmd internal migrations
 
-# Run the tests. Each test gets its own SQLite file, so the tests need no
-# server and no Docker. Always run them without the result cache. The
-# tests run in a random order, so a test cannot depend on another test.
+# Run the tests on a real database without the result cache.
+# The tests run in a random order, so a test cannot depend on another test.
 # A failed run prints its seed: just test -shuffle=<seed> runs that order again.
-test *flags:
+test *flags: _test-db
   go test -race -count=1 -shuffle=on ./... "$@"
 
-# Measure the performance budgets of perf/budgets.json and print the
-# report. A value above its ceiling fails. The run has no race detector,
-# so the values are real. See .agents/rules/observability.md.
-budget:
+# Measure the performance budgets and print the report.
+budget: _test-db
   #!/usr/bin/env bash
   set -euo pipefail
   rm -f perf/report.md perf/results.json
@@ -147,8 +123,7 @@ budget-accept:
   cp perf/results.json perf/baseline.json
   @echo "perf/baseline.json updated"
 
-# Run all the checks. The repository has no CI/CD pipeline, so run this
-# recipe before each commit.
+# Run all project checks before each commit.
 ci: lint types complexity test budget vulncheck
 
 # Apply the migrations. App startup also applies them.
@@ -158,11 +133,6 @@ migrate:
 # Create an account and print its generated password.
 adduser email name:
   ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api adduser "$1" "$2"
-
-# Write a consistent copy of the database to a new file. The app can run
-# at the same time.
-backup file:
-  ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api backup "$1"
 
 # Create a migration file. Use a name such as create_toys_table.
 makemigration name:

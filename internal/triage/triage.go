@@ -4,8 +4,7 @@
 // the probabilities into a decision. When the model is not sure, a person
 // must review the message.
 //
-// The feature keeps no data, so it has no repository.go and no
-// sqlite.go. Add them when the feature must store its decisions.
+// The feature needs a repository only if it stores decisions.
 package triage
 
 import "errors"

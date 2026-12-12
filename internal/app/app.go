@@ -5,7 +5,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"log/slog"
 	"net/http"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/chat"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/note"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/triage"
@@ -55,7 +55,7 @@ const maxRequestBytes = 1 << 20
 // that it calls (models.LLM, models.SystemOne, or both), each with its
 // default model from cfg. reg gets the request metrics and the model
 // metrics; a nil reg discards them.
-func New(logger *slog.Logger, cfg config.Config, db *sql.DB, models Models, reg *metrics.Registry) http.Handler {
+func New(logger *slog.Logger, cfg config.Config, db *database.DB, models Models, reg *metrics.Registry) http.Handler {
 	models = observeModels(models, logger, reg)
 	users := user.NewService(user.NewRepo(db))
 	notes := note.NewService(note.NewRepo(db))
@@ -131,11 +131,11 @@ func handleLivez() http.Handler {
 
 // handleReadyz reports that the process can serve requests: it pings the
 // database. A load balancer stops sending traffic while this probe fails.
-func handleReadyz(db *sql.DB) http.Handler {
+func handleReadyz(db *database.DB) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if err := db.PingContext(ctx); err != nil {
+		if err := database.Ping(ctx, db); err != nil {
 			http.Error(w, "database unreachable", http.StatusServiceUnavailable)
 			return
 		}

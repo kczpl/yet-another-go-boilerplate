@@ -1,13 +1,11 @@
 package app_test
 
 import (
-	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,14 +27,14 @@ const sessionCookie = "__Host-session_id"
 type client struct {
 	t       *testing.T
 	handler http.Handler
-	db      *sql.DB
+	db      *database.DB
 	users   *user.Service
 	cookie  *http.Cookie
 }
 
 // newClient builds the handler with the production configuration: an
 // unset ENVIRONMENT means production. The tests then cover the secure
-// cookie and HSTS. The database of the test replaces DATABASE_PATH.
+// cookie and HSTS. Each test uses a private database.
 func newClient(t *testing.T) *client {
 	t.Helper()
 	return newClientWithModels(t, app.Models{})
@@ -60,17 +58,11 @@ func newClientWithModels(t *testing.T, stubs app.Models) *client {
 func newObservedClient(t *testing.T, logs io.Writer, reg *metrics.Registry, stubs app.Models) *client {
 	t.Helper()
 	logger := metrics.CountLogs(logging.New(logs, slog.LevelInfo, logging.JSON), reg)
-	path := filepath.Join(t.TempDir(), "test.db")
-	testdb.NewAt(t, path)
-	db, err := database.Open(t.Context(), path, logger, reg)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := testdb.NewObserved(t, logger, reg)
 	return buildClient(t, db, logger, reg, stubs)
 }
 
-func buildClient(t *testing.T, db *sql.DB, logger *slog.Logger, reg *metrics.Registry, stubs app.Models) *client {
+func buildClient(t *testing.T, db *database.DB, logger *slog.Logger, reg *metrics.Registry, stubs app.Models) *client {
 	t.Helper()
 	cfg := config.Load(func(string) string { return "" })
 	models, err := app.NewModels(cfg)

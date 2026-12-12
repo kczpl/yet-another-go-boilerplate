@@ -64,6 +64,13 @@ internal/testdb/    a migrated SQLite file per test
 - `internal/platform/` holds only application-agnostic infrastructure. It
   must not import any feature.
 
+The app passes a `*database.DB` to the repository constructors.
+`database.DB` is an alias for the concrete pool. Keep driver calls and
+SQL in the repository. Keep the service, domain types, HTTP handlers,
+templates and service tests independent of the driver. Use
+`testdb.SeedUser` to create an owner in a test. Put database commands
+in `database.just`. The root `justfile` contains the common checks.
+
 ## New Feature Checklist
 
 1. If the feature changes the schema, start with
@@ -495,7 +502,7 @@ This template optimizes for readability and agentic editing, not DRY:
   `migrations`, including tests and files with build tags. New features
   need no entry in a list.
 - A feature can use the provider interfaces. Only the app selects a
-  provider. Keep driver imports in the repository files of a feature.
+  provider. Keep driver imports in the repository and its test files.
   The tests may import their own package and `internal/testdb`. The
   `adduser` command in `cmd/api` uses `internal/user` directly.
   A failure gives the file, line, and import. Fix the dependency there.

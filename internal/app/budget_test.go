@@ -1,7 +1,6 @@
 package app_test
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
-	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
@@ -161,35 +159,6 @@ func percentile(ds []time.Duration, p float64) float64 {
 	slices.Sort(sorted)
 	i := int(math.Ceil(p*float64(len(sorted)))) - 1
 	return float64(sorted[max(i, 0)].Microseconds()) / 1000
-}
-
-// seedNotes inserts seededNotes notes for the user and returns the cursor
-// of row 9,000, so the run can measure a deep page. SQLite has no
-// generate_series, so a recursive CTE counts the rows. The ids have the
-// form of a UUID, because the cursor of the HTTP layer checks it.
-func seedNotes(t *testing.T, db *sql.DB, email string) string {
-	t.Helper()
-	_, err := db.ExecContext(t.Context(), `
-		WITH RECURSIVE seq(g) AS (SELECT 1 UNION ALL SELECT g + 1 FROM seq WHERE g < @count)
-		INSERT INTO notes (id, user_id, text, created_at)
-		SELECT printf('%08x-0000-7000-8000-%012x', g, g), u.id, 'Seeded note ' || g,
-		       strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || g || ' seconds')
-		FROM users u, seq
-		WHERE u.email = @email`, sql.Named("count", seededNotes), sql.Named("email", email))
-	if err != nil {
-		t.Fatalf("seeding notes: %v", err)
-	}
-	var createdAt time.Time
-	var id string
-	err = db.QueryRowContext(t.Context(), `
-		SELECT n.created_at, n.id FROM notes n JOIN users u ON u.id = n.user_id
-		WHERE u.email = @email
-		ORDER BY n.created_at DESC, n.id DESC
-		LIMIT 1 OFFSET 9000`, sql.Named("email", email)).Scan(database.ScanTime(&createdAt), &id)
-	if err != nil {
-		t.Fatalf("reading the deep cursor: %v", err)
-	}
-	return createdAt.UTC().Format(time.RFC3339Nano) + "_" + id
 }
 
 // binarySize builds the production binary as the Dockerfile does and

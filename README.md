@@ -16,10 +16,6 @@ SQLite via [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) and
 against a **real SQLite database** — no frameworks, no ORM, no DI
 container, no mocks.
 
-**This branch is the SQLite variant.** It is for small personal projects
-on one VPS: one process, one database file, and no database server. The
-`main` branch has the PostgreSQL version.
-
 **One direct dependency: modernc.org/sqlite.** The driver is pure Go, so
 the build needs no C compiler (`CGO_ENABLED=0`). It pulls a few indirect
 modules, such as `modernc.org/libc`. Sessions, password hashing, CSRF
@@ -29,6 +25,26 @@ table in the same SQLite file, and the worker runs in the server process.
 Every model provider (Anthropic, Bedrock, Mistral, xAI, local servers,
 TypeSafe) calls its API with `net/http` and uses no SDK. `go.mod` pins
 the Go version, and the Dockerfile uses the same one.
+
+<!-- template-only -->
+## Start a project
+
+Use `main` for PostgreSQL and a separate PgQue worker. Use `sqlite` for
+a single process on one host. Run one of these commands in a clone of
+this repository. Each creates a new directory and an independent Git
+repository with its own module path.
+
+```bash
+just new main example.org/orders ../orders
+just new sqlite example.org/notebook ../notebook
+```
+
+Open the new directory and follow **Quickstart**. The generator uses the
+committed local branch or the fetched remote branch if there is no local
+copy. It leaves local edits, secrets and database files behind.
+See [Maintain both templates](template/README.md) for `just core-check`,
+`just core-pick` and `just templates`.
+<!-- end-template -->
 
 Built on two references:
 
@@ -47,7 +63,7 @@ Built on two references:
 - [Observability](#observability)
 - [Testing](#testing)
 - [Configuration](#configuration) · [Commands](#commands) · [Conventions](#conventions)
-- [Working with AI agents](#working-with-ai-agents) · [Renaming](#renaming) · [Before production](#before-production)
+- [Working with AI agents](#working-with-ai-agents) · [Before production](#before-production)
 
 ## Quickstart
 
@@ -884,6 +900,9 @@ stops the startup on a bad value.
 
 ## Commands
 
+The shared `justfile` imports the commands for this database from
+[`database.just`](database.just). Run `just` to list the commands.
+
 ```bash
 just app / compose / build / fmt / lint / types / complexity / test / ci
 just migrate                          # apply migrations (startup does this too)
@@ -946,21 +965,10 @@ done. The repository has no agent-specific files: no `CLAUDE.md`, no
 Do not add a `CLAUDE.md`, not even as a symlink. Claude Code then reads it
 instead of `AGENTS.md`.
 
-## Renaming
-
-Replace the module path everywhere:
-
-```bash
-go mod edit -module github.com/you/your-service
-grep -rl 'github.com/kczpl/yet-another-go-boilerplate' --include='*.go' . \
-  | xargs perl -pi -e 's|github.com/kczpl/yet-another-go-boilerplate|github.com/you/your-service|g'
-go mod edit -module github.com/you/your-service tools.mod
-```
-
 ## Before production
 
 The template deliberately has no public registration, password reset, or
-generic unit of work. This branch runs as one process on one host:
+generic unit of work. The app runs as one process on one host:
 
 - **One process on one VPS.** Run one replica only, behind a TLS proxy:
   one container with compose, or one systemd service (see [Run with

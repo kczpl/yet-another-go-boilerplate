@@ -23,13 +23,12 @@ type ValidationError string
 // Error implements the error interface.
 func (e ValidationError) Error() string { return string(e) }
 
-// User is one row in the users table. The ID is a plain string. The
-// repository generates it (a UUIDv7).
+// User is one row in the users table. The id is a UUIDv7 string.
 type User struct {
-	ID           string
-	Email        string
-	Name         string
-	PasswordHash string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID           string    `db:"id"`
+	Email        string    `db:"email"`
+	Name         string    `db:"name"`
+	PasswordHash string    `db:"password_hash"`
+	CreatedAt    time.Time `db:"created_at"`
+	UpdatedAt    time.Time `db:"updated_at"`
 }

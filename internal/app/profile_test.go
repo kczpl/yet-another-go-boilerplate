@@ -92,7 +92,7 @@ func TestDashboardEmbedsFeatures(t *testing.T) {
 	tests := []struct {
 		path, section, detail string
 	}{
-		{"/notes", "notes-section", "from SQLite"},
+		{"/notes", "notes-section", "Your newest notes appear first."},
 		{"/chat", "chat-section", "<code>fake/echo</code>"},
 		{"/triage", "triage-section", "<code>fake/uniform</code>"},
 	}

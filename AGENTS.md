@@ -9,11 +9,14 @@ library, performance budgets, and tests against a real database. One process run
 server and the worker on one host. There are no frameworks, no ORM, and
 no DI container: `internal/app` wires everything explicitly.
 
-This branch (`sqlite`) is the SQLite variant for small projects on one
-server. The `main` branch has the same template on PostgreSQL. Do not
-copy a change from one branch to the other without a request. A fix to
-the shared code (HTTP, templates, auth, models) can apply to both
-branches: tell the user.
+<!-- template-only -->
+This repository has two templates. `main` uses PostgreSQL. `sqlite` uses
+SQLite. See [the maintenance guide](template/README.md) and the shared
+paths in `template/core.sh`. Keep the shared files identical. Run
+`just core-check <other-ref>` to find differences. Tell the user when a
+fix applies to both. Only transfer a change at the user's request.
+Use `just core-pick <commit>` for the shared files. Test each variant.
+<!-- end-template -->
 
 This file is for coding agents. `README.md` explains the same project to
 people. The rules in `.agents/rules/` are the single source of truth; when
@@ -237,7 +240,7 @@ just errors          # WARN and ERROR records of the running app
 just trace <id>      # all records of one request_id or message_id
 just slow 250        # records that took 250 ms or more
 just metrics         # the metrics of the app (server and worker)
-just architecture   # Check the imports without a database.
+just architecture    # Check the imports without a database.
 just fmt / lint / types / complexity / build / migrate
 just makemigration create_toys_table
 just theme "#2563eb"                 # new accent color

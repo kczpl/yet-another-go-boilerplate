@@ -36,7 +36,8 @@ driver: it is pure Go, so the build needs no C compiler
   in tests may use `?`).
 - Keep a `<name>Columns` const so every query selects the same columns,
   and one scan function per feature that reads those columns in order
-  (`scanNote`, `scanUser`). Struct fields have no `db:` tags.
+  (`scanNote`, `scanUser`). The shared structs have `db:` tags for pgx.
+  SQLite ignores the tags and scans the columns in order.
 - A list query uses `QueryContext`, `defer rows.Close()`, a `rows.Next()`
   loop, and a `rows.Err()` check after the loop. One row uses
   `QueryRowContext(...).Scan(...)`; `Scan` returns `sql.ErrNoRows`.
