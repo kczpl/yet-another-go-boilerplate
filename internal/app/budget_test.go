@@ -17,9 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
@@ -71,7 +68,7 @@ func TestPerformanceBudgets(t *testing.T) {
 	reg := metrics.New()
 	c := newObservedClient(t, &logs, reg, app.Models{})
 	c.register("perf@example.com", "Perf", "s3cret-pass")
-	deepCursor := seedNotes(t, c.pool, "perf@example.com")
+	deepCursor := seedNotes(t, c.db, "perf@example.com")
 	_ = logs.records(t)
 	warningsBefore := warnings(reg)
 	slowBefore := reg.Value("db_slow_queries_total")
@@ -162,32 +159,6 @@ func percentile(ds []time.Duration, p float64) float64 {
 	slices.Sort(sorted)
 	i := int(math.Ceil(p*float64(len(sorted)))) - 1
 	return float64(sorted[max(i, 0)].Microseconds()) / 1000
-}
-
-// seedNotes inserts seededNotes notes for the user and returns the cursor
-// of row 9,000, so the run can measure a deep page.
-func seedNotes(t *testing.T, pool *pgxpool.Pool, email string) string {
-	t.Helper()
-	args := pgx.NamedArgs{"email": email, "count": seededNotes}
-	_, err := pool.Exec(t.Context(), `
-		INSERT INTO notes (user_id, text, created_at)
-		SELECT u.id, 'Seeded note ' || g, now() - g * interval '1 second'
-		FROM users u, generate_series(1, @count) AS g
-		WHERE u.email = @email`, args)
-	if err != nil {
-		t.Fatalf("seeding notes: %v", err)
-	}
-	var createdAt time.Time
-	var id string
-	err = pool.QueryRow(t.Context(), `
-		SELECT n.created_at, n.id FROM notes n JOIN users u ON u.id = n.user_id
-		WHERE u.email = @email
-		ORDER BY n.created_at DESC, n.id DESC
-		OFFSET 9000 LIMIT 1`, args).Scan(&createdAt, &id)
-	if err != nil {
-		t.Fatalf("reading the deep cursor: %v", err)
-	}
-	return createdAt.UTC().Format(time.RFC3339Nano) + "_" + id
 }
 
 // binarySize builds the production binary as the Dockerfile does and

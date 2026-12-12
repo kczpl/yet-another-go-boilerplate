@@ -15,32 +15,8 @@ forbidden_log_keys := "password,password_hash,token,session_id,cookie,authorizat
 default:
   @just --list
 
-# Start the API, the worker, and PostgreSQL.
-compose:
-  docker compose up --build api worker postgres
-
-# Run the API on the host. Start PostgreSQL first. The host recipes use
-# ENVIRONMENT=development when .env and the shell do not set it, because
-# the app defaults to production. The API also writes JSON log lines to
-# .logs/api.jsonl and serves /metrics on localhost:6060.
-app:
-  ENVIRONMENT="${ENVIRONMENT:-development}" LOG_FILE="${LOG_FILE:-.logs/api.jsonl}" DEBUG_ADDR="${DEBUG_ADDR:-localhost:6060}" go run ./cmd/api
-
-# Run the background worker on the host. Start PostgreSQL first. The
-# worker writes .logs/worker.jsonl and serves /metrics on localhost:6061.
-worker:
-  ENVIRONMENT="${ENVIRONMENT:-development}" LOG_FILE=.logs/worker.jsonl DEBUG_ADDR="${WORKER_DEBUG_ADDR:-localhost:6061}" go run ./cmd/api worker
-
-# Print the log records of the running app as JSON lines: the files of
-# `just app` and `just worker`, or else the logs of `just compose`.
-logs:
-  #!/usr/bin/env bash
-  set -euo pipefail
-  if compgen -G ".logs/*.jsonl" > /dev/null; then
-    cat .logs/*.jsonl
-  else
-    docker compose logs --no-color --no-log-prefix api worker
-  fi
+import 'database.just'
+import 'template/recipes.just'
 
 # Summarize the last 1000 requests by route.
 activity:
@@ -74,7 +50,7 @@ slow ms="250":
 trace id:
   @just logs | jq -cR --arg id "$1" 'fromjson? | select(.request_id == $id or ((.message_id // "") | tostring) == $id)'
 
-# Print the metrics of the API, or of the worker with port 6061.
+# Print the metrics of the process on the debug port.
 metrics port="6060":
   @curl -fsS "http://localhost:$1/metrics" | grep -v '^#'
 
@@ -102,8 +78,9 @@ architecture:
 #   mix of key-value pairs and slog.Attr, and no forbidden key.
 # - deadcode finds a function that main and the tests do not reach.
 #   Remove the function.
-# - go mod tidy -diff fails when go.mod or go.sum needs a change: run
-#   go mod tidy. go mod verify checks the module cache against go.sum.
+# - go mod tidy -diff fails when go.mod or go.sum needs a change.
+
+# Check the imports, Go code, modules and format.
 lint: architecture
   go vet ./...
   go fix -diff ./...
@@ -124,21 +101,17 @@ types:
 complexity:
   {{tool}} gocognit -test=false -exact-recursion -over 10 cmd internal migrations
 
-# Run the tests against PostgreSQL. Always run them without the result cache.
+# Run the tests on a real database without the result cache.
 # The tests run in a random order, so a test cannot depend on another test.
 # A failed run prints its seed: just test -shuffle=<seed> runs that order again.
-test *flags:
-  docker compose up -d --wait postgres-test
+test *flags: _test-db
   go test -race -count=1 -shuffle=on ./... "$@"
 
-# Measure the performance budgets of perf/budgets.json and print the
-# report. A value above its ceiling fails. The run has no race detector,
-# so the values are real. See .agents/rules/observability.md.
-budget:
+# Measure the performance budgets and print the report.
+budget: _test-db
   #!/usr/bin/env bash
   set -euo pipefail
   rm -f perf/report.md perf/results.json
-  docker compose up -d --wait postgres-test
   status=0
   PERF_BUDGETS=1 go test -count=1 -run '^TestPerformanceBudgets$' ./internal/app || status=$?
   if [ -f perf/report.md ]; then cat perf/report.md; fi
@@ -150,8 +123,7 @@ budget-accept:
   cp perf/results.json perf/baseline.json
   @echo "perf/baseline.json updated"
 
-# Run all the checks. The repository has no CI/CD pipeline, so run this
-# recipe before each commit.
+# Run all project checks before each commit.
 ci: lint types complexity test budget vulncheck
 
 # Apply the migrations. App startup also applies them.

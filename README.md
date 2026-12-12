@@ -5,7 +5,6 @@
   <img alt="net/http" src="https://img.shields.io/badge/net%2Fhttp-stdlib-00ADD8?logo=go&logoColor=white">
   <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white">
   <img alt="pgx" src="https://img.shields.io/badge/pgx-v5-336791?logo=postgresql&logoColor=white">
-  <a href="https://github.com/kczpl/yet-another-go-boilerplate/tree/sqlite"><img alt="SQLite variant" src="https://img.shields.io/badge/SQLite-branch%20sqlite-003B57?logo=sqlite&logoColor=white"></a>
   <img alt="htmx" src="https://img.shields.io/badge/htmx-2-3366CC?logoColor=white">
   <img alt="just" src="https://img.shields.io/badge/just-tasks-DE5FE9?logo=just&logoColor=white">
 </p>
@@ -25,22 +24,25 @@ Mistral, xAI, local servers, TypeSafe) calls its API with `net/http` and
 uses no SDK. `go.mod` pins the Go version, and the Dockerfile uses the
 same one.
 
-**Two variants.** This branch (`main`) uses PostgreSQL. The
-[`sqlite`](https://github.com/kczpl/yet-another-go-boilerplate/tree/sqlite)
-branch has the same template on SQLite, for small projects on one
-server. The features, the HTTP layer, the look, and the rules are the
-same.
+<!-- template-only -->
+## Start a project
 
-| | `main` | `sqlite` |
-|---|---|---|
-| Database | a PostgreSQL server, pgx | one file, `modernc.org/sqlite` (pure Go) |
-| Background jobs | PgQue; a separate worker process | a queue table; the worker runs in the server process |
-| Processes | many API and worker replicas | one process on one host |
-| Backups | the tools of PostgreSQL | `api backup <file>` while the app runs |
-| Tests | a PostgreSQL in Docker | a SQLite file per test, no Docker |
+Use `main` for PostgreSQL and a separate PgQue worker. Use `sqlite` for
+a single process on one host. Run one of these commands in a clone of
+this repository. Each creates a new directory and an independent Git
+repository with its own module path.
 
-Start a project from the SQLite variant with
-`git clone -b sqlite https://github.com/kczpl/yet-another-go-boilerplate.git my-app`.
+```bash
+just new main example.org/orders ../orders
+just new sqlite example.org/notebook ../notebook
+```
+
+Open the new directory and follow **Quickstart**. The generator uses the
+committed local branch or the fetched remote branch if there is no local
+copy. It leaves local edits, secrets and database files behind.
+See [Maintain both templates](template/README.md) for `just core-check`,
+`just core-pick` and `just templates`.
+<!-- end-template -->
 
 Built on two references:
 
@@ -58,7 +60,7 @@ Built on two references:
 - [Observability](#observability)
 - [Testing](#testing)
 - [Configuration](#configuration) · [Commands](#commands) · [Conventions](#conventions)
-- [Working with AI agents](#working-with-ai-agents) · [Renaming](#renaming) · [Before production](#before-production)
+- [Working with AI agents](#working-with-ai-agents) · [Before production](#before-production)
 
 ## Quickstart
 
@@ -835,6 +837,9 @@ stops the startup on a bad value.
 
 ## Commands
 
+The shared `justfile` imports the commands for this database from
+[`database.just`](database.just). Run `just` to list the commands.
+
 ```bash
 just app / compose / build / fmt / lint / types / complexity / test / ci
 just worker                           # run the background jobs on the host
@@ -896,16 +901,6 @@ done. The repository has no agent-specific files: no `CLAUDE.md`, no
 
 Do not add a `CLAUDE.md`, not even as a symlink. Claude Code then reads it
 instead of `AGENTS.md`.
-
-## Renaming
-
-Replace the module path everywhere:
-
-```bash
-go mod edit -module github.com/you/your-service
-grep -rl 'github.com/kczpl/yet-another-go-boilerplate' --include='*.go' . \
-  | xargs sed -i '' 's|github.com/kczpl/yet-another-go-boilerplate|github.com/you/your-service|g'
-```
 
 ## Before production
 

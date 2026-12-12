@@ -23,8 +23,7 @@ type ValidationError string
 // Error implements the error interface.
 func (e ValidationError) Error() string { return string(e) }
 
-// User is one row in the users table. The ID is a plain string.
-// PostgreSQL generates it (uuidv7).
+// User is one row in the users table. The id is a UUIDv7 string.
 type User struct {
 	ID           string    `db:"id"`
 	Email        string    `db:"email"`

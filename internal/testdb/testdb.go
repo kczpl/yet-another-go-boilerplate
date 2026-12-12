@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/migrations"
 )
 
@@ -42,6 +43,12 @@ const advisoryLockID = 987_654_321
 // Only this test owns the database. The pool has the production settings
 // of database.Connect.
 func New(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	return NewObserved(t, slog.New(slog.DiscardHandler), nil)
+}
+
+// NewObserved creates a test database and traces its queries.
+func NewObserved(t *testing.T, logger *slog.Logger, reg *metrics.Registry) *pgxpool.Pool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -72,7 +79,7 @@ func New(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("creating test database: %v", err)
 	}
 
-	pool, err := connect(ctx, base, name)
+	pool, err := connect(ctx, base, name, logger, reg)
 	if err != nil {
 		t.Fatalf("connecting to test database: %v", err)
 	}
@@ -118,7 +125,7 @@ func ensureTemplate(ctx context.Context, conn *pgx.Conn, base string) (string, e
 		return "", fmt.Errorf("creating template: %w", err)
 	}
 
-	pool, err := connect(ctx, base, name)
+	pool, err := connect(ctx, base, name, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		return "", fmt.Errorf("connecting to template: %w", err)
 	}
@@ -166,17 +173,38 @@ func baseURL() string {
 // connect opens a pool on the database dbname of the server in base. It
 // uses database.Connect, so tests get the production pool settings, for
 // example statement_timeout.
-func connect(ctx context.Context, base, dbname string) (*pgxpool.Pool, error) {
+func connect(ctx context.Context, base, dbname string, logger *slog.Logger, reg *metrics.Registry) (*pgxpool.Pool, error) {
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, fmt.Errorf("parsing database url: %w", err)
 	}
 	u.Path = "/" + dbname
-	return database.Connect(ctx, u.String(), slog.New(slog.DiscardHandler), nil)
+	return database.Connect(ctx, u.String(), logger, reg)
 }
 
 func randomSuffix() string {
 	b := make([]byte, 8)
 	rand.Read(b) // crypto/rand.Read never returns an error (Go 1.24+).
 	return hex.EncodeToString(b)
+}
+
+// Close disconnects the test database to simulate an outage.
+func Close(t *testing.T, db *pgxpool.Pool) {
+	t.Helper()
+	db.Close()
+}
+
+// SeedUser inserts an owner for a test and returns the user id.
+func SeedUser(t *testing.T, db *pgxpool.Pool) string {
+	t.Helper()
+	// A random email lets one test seed many users.
+	var id string
+	err := db.QueryRow(t.Context(), `
+		INSERT INTO users (email, name, password_hash)
+		VALUES (gen_random_uuid()::text || '@example.com', 'Test User', 'x')
+		RETURNING id`).Scan(&id)
+	if err != nil {
+		t.Fatalf("seeding user: %v", err)
+	}
+	return id
 }

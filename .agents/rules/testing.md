@@ -149,9 +149,9 @@ pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
 - Use external test packages (`package note_test`) — test through the public
   API. White-box tests are the documented exception above.
 - Helpers take `t *testing.T`, call `t.Helper()`, and fail with `t.Fatalf`.
-- Seed rows from other features with raw SQL helpers (see `seedUser` in
-  `internal/note/service_test.go`) — feature tests must not import other
-  feature packages.
+- Use `testdb.SeedUser(t, db)` to create an owner. Put SQL for other test
+  data in `postgres_test.go` next to the test. Keep service tests
+  independent of the driver. Do not import another feature.
 - Use `t.Context()` for test operations and `t.Cleanup` for cleanup.
   The test context is canceled before cleanup starts. Cleanup that uses
   the database must use a fresh context with a finite deadline.

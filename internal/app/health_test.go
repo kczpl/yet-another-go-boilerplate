@@ -3,6 +3,8 @@ package app_test
 import (
 	"net/http"
 	"testing"
+
+	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
 
 func TestProbes(t *testing.T) {
@@ -17,7 +19,7 @@ func TestProbes(t *testing.T) {
 
 	// Without the database, the process is alive but not ready. A restart
 	// does not repair the database, so livez stays 200.
-	c.pool.Close()
+	testdb.Close(t, c.db)
 	rec := c.get("/readyz")
 	wantStatus(t, rec, http.StatusServiceUnavailable)
 	wantContains(t, rec, "database unreachable")

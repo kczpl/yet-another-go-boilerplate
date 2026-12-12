@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-const driverModule = "github.com/jackc/pgx/v5"
-
 // TestArchitecture checks the imports of each source file, including tests
 // and files that a build tag excludes on this machine.
 func TestArchitecture(t *testing.T) {
@@ -68,11 +66,11 @@ func importViolation(module, file, dep string) string {
 		if strings.Contains(host, ".") && !driver {
 			return "use the standard library or the project database driver"
 		}
-		if !test && isFeature(pkg) {
-			if (driver || dep == "database/sql") && !strings.HasPrefix(name, "postgres") {
-				return "keep the database driver in postgres*.go"
+		if isFeature(pkg) {
+			if (driver || dep == "database/sql") && !strings.HasPrefix(name, driverPrefix) {
+				return "keep the database driver in " + driverPrefix + "*.go"
 			}
-			if dep == "net/http" && strings.HasPrefix(name, "service") && pkg != "internal/auth" {
+			if !test && dep == "net/http" && strings.HasPrefix(name, "service") && pkg != "internal/auth" {
 				return "keep HTTP in http*.go"
 			}
 		}
@@ -121,6 +119,10 @@ func TestArchitectureRules(t *testing.T) {
 		{"internal/cart/service.go", module + "/internal/user", false},
 		{"internal/cart/service.go", "net/http", false},
 		{"internal/cart/service.go", driverModule, false},
+		{"internal/cart/service_test.go", driverModule, false},
+		{"internal/cart/service_test.go", "database/sql", false},
+		{"internal/cart/" + driverPrefix + "_test.go", driverModule, true},
+		{"internal/cart/" + driverPrefix + ".go", driverModule, true},
 		{"internal/cart/service.go", module + "/internal/platform/llm/anthropic", false},
 		{"internal/cart/service_test.go", module + "/internal/cart", true},
 		{"internal/cart/service_test.go", module + "/internal/user", false},

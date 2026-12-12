@@ -6,33 +6,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/kczpl/yet-another-go-boilerplate/internal/note"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
 
-// seedUser inserts a user row directly, because note tests must not depend
-// on the user package.
-func seedUser(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	// A random email lets one test seed many users.
-	var id string
-	err := pool.QueryRow(t.Context(), `
-		INSERT INTO users (email, name, password_hash)
-		VALUES (gen_random_uuid()::text || '@example.com', 'Note Test', 'x')
-		RETURNING id`).Scan(&id)
-	if err != nil {
-		t.Fatalf("seeding user: %v", err)
-	}
-	return id
-}
-
 func TestAddAndList(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	svc := note.NewService(note.NewRepo(pool))
-	owner := seedUser(t, pool)
+	db := testdb.New(t)
+	svc := note.NewService(note.NewRepo(db))
+	owner := testdb.SeedUser(t, db)
 
 	first, err := svc.Add(t.Context(), owner, "  Buy milk  ")
 	if err != nil {
@@ -67,9 +49,9 @@ func TestAddAndList(t *testing.T) {
 
 func TestAddValidation(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	svc := note.NewService(note.NewRepo(pool))
-	owner := seedUser(t, pool)
+	db := testdb.New(t)
+	svc := note.NewService(note.NewRepo(db))
+	owner := testdb.SeedUser(t, db)
 
 	tests := []struct {
 		name string
@@ -93,10 +75,10 @@ func TestAddValidation(t *testing.T) {
 
 func TestDeleteEnforcesOwnership(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	svc := note.NewService(note.NewRepo(pool))
-	alice := seedUser(t, pool)
-	bob := seedUser(t, pool)
+	db := testdb.New(t)
+	svc := note.NewService(note.NewRepo(db))
+	alice := testdb.SeedUser(t, db)
+	bob := testdb.SeedUser(t, db)
 
 	n, err := svc.Add(t.Context(), alice, "Alice's note")
 	if err != nil {
@@ -130,18 +112,13 @@ const pageSize = 20
 
 func TestListPagesByKeyset(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	svc := note.NewService(note.NewRepo(pool))
-	owner := seedUser(t, pool)
-	other := seedUser(t, pool)
+	db := testdb.New(t)
+	svc := note.NewService(note.NewRepo(db))
+	owner := testdb.SeedUser(t, db)
+	other := testdb.SeedUser(t, db)
 	// All rows get the same created_at, so only the id orders them. This
 	// is the hard case for a keyset cursor.
-	_, err := pool.Exec(t.Context(), `
-		INSERT INTO notes (user_id, text, created_at)
-		SELECT $1, n::text, '2026-01-01T12:00:00Z' FROM generate_series(1, 45) n`, owner)
-	if err != nil {
-		t.Fatalf("seeding notes: %v", err)
-	}
+	seedNotes(t, db, owner, 45, "2026-01-01T12:00:00.000Z")
 	if _, err := svc.Add(t.Context(), other, "private note"); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
@@ -177,15 +154,12 @@ func TestListPagesByKeyset(t *testing.T) {
 
 func TestListLastPageHasNoCursor(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	svc := note.NewService(note.NewRepo(pool))
-	owner := seedUser(t, pool)
+	db := testdb.New(t)
+	svc := note.NewService(note.NewRepo(db))
+	owner := testdb.SeedUser(t, db)
 	// Exactly one full page: the extra row must not produce an empty
 	// second page.
-	_, err := pool.Exec(t.Context(), `INSERT INTO notes (user_id, text) SELECT $1, n::text FROM generate_series(1, $2::int) n`, owner, pageSize)
-	if err != nil {
-		t.Fatalf("seeding notes: %v", err)
-	}
+	seedNotes(t, db, owner, pageSize, "2026-01-01T12:00:00.000Z")
 	notes, next, err := svc.List(t.Context(), owner, note.Cursor{})
 	if err != nil {
 		t.Fatalf("List: %v", err)

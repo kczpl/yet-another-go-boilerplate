@@ -6,6 +6,8 @@ bin
 docker-compose.yml
 Dockerfile
 justfile
+database.just
+template/
 tools.mod
 tools.sum
 

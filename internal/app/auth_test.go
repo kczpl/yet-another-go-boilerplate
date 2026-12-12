@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+
+	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
 
 func TestLoginLogoutFlow(t *testing.T) {
@@ -139,7 +141,7 @@ func TestSessionDatabaseFailureReturnsServerError(t *testing.T) {
 	t.Parallel()
 	c := newClient(t)
 	c.register("bob@example.com", "Bob", "s3cret-pass")
-	c.pool.Close()
+	testdb.Close(t, c.db)
 	for _, htmx := range []bool{false, true} {
 		rec := c.do(http.MethodGet, "/me", nil, htmx)
 		wantStatus(t, rec, http.StatusInternalServerError)

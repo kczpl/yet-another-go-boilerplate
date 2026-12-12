@@ -24,9 +24,8 @@ const sweepInterval = time.Minute
 // time (TAT) of the next request. A client can send burst requests at once
 // and after that one request per interval.
 //
-// The state is in process memory. Each replica counts on its own, so N
-// replicas allow N times the rate. Use a shared store (PostgreSQL or the
-// proxy) if that is not sufficient.
+// Each process counts requests in memory. A restart clears the counts.
+// Use the proxy for a limit across replicas.
 type RateLimiter struct {
 	interval       time.Duration
 	tolerance      time.Duration // interval * (burst - 1)

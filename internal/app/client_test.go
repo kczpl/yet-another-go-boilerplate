@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
@@ -29,14 +27,14 @@ const sessionCookie = "__Host-session_id"
 type client struct {
 	t       *testing.T
 	handler http.Handler
-	pool    *pgxpool.Pool
+	db      *database.DB
 	users   *user.Service
 	cookie  *http.Cookie
 }
 
 // newClient builds the handler with the production configuration: an
 // unset ENVIRONMENT means production. The tests then cover the secure
-// cookie and HSTS. The pool of the test replaces DATABASE_URL.
+// cookie and HSTS. Each test uses a private database.
 func newClient(t *testing.T) *client {
 	t.Helper()
 	return newClientWithModels(t, app.Models{})
@@ -47,29 +45,24 @@ func newClient(t *testing.T) *client {
 // model name ("fake/echo" or "fake/uniform") unchanged.
 func newClientWithModels(t *testing.T, stubs app.Models) *client {
 	t.Helper()
-	pool := testdb.New(t)
+	db := testdb.New(t)
 	logger := logging.New(io.Discard, slog.LevelInfo, logging.JSON)
-	return buildClient(t, pool, logger, nil, stubs)
+	return buildClient(t, db, logger, nil, stubs)
 }
 
 // newObservedClient is newClient with the observability of production:
 // the logger writes JSON lines to logs and counts its warnings and errors
-// in reg, and the pool traces its queries into the same logger and reg.
-// Tests of the log schema and the performance budgets use it. stubs work
-// as in newClientWithModels.
+// in reg, and the database traces its queries into the same logger and
+// reg. Tests of the log schema and the performance budgets use it. stubs
+// work as in newClientWithModels.
 func newObservedClient(t *testing.T, logs io.Writer, reg *metrics.Registry, stubs app.Models) *client {
 	t.Helper()
 	logger := metrics.CountLogs(logging.New(logs, slog.LevelInfo, logging.JSON), reg)
-	pool, err := database.Connect(t.Context(), testdb.New(t).Config().ConnString(), logger, reg)
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	// The cleanup of testdb drops the database. This cleanup runs first.
-	t.Cleanup(pool.Close)
-	return buildClient(t, pool, logger, reg, stubs)
+	db := testdb.NewObserved(t, logger, reg)
+	return buildClient(t, db, logger, reg, stubs)
 }
 
-func buildClient(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger, reg *metrics.Registry, stubs app.Models) *client {
+func buildClient(t *testing.T, db *database.DB, logger *slog.Logger, reg *metrics.Registry, stubs app.Models) *client {
 	t.Helper()
 	cfg := config.Load(func(string) string { return "" })
 	models, err := app.NewModels(cfg)
@@ -84,9 +77,9 @@ func buildClient(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger, reg *met
 	}
 	return &client{
 		t:       t,
-		pool:    pool,
-		handler: app.New(logger, cfg, pool, models, reg),
-		users:   user.NewService(user.NewRepo(pool)),
+		db:      db,
+		handler: app.New(logger, cfg, db, models, reg),
+		users:   user.NewService(user.NewRepo(db)),
 	}
 }
 

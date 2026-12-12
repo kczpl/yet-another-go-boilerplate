@@ -104,8 +104,8 @@ func handleNoteDelete(svc *Service) web.HandlerE {
 		}
 		identity, _ := auth.IdentityFromContext(r.Context())
 
-		// A malformed id is an unknown note. It never reaches the uuid
-		// cast. ErrNotFound is not an error here: a repeated delete shows
+		// A malformed id is an unknown note. It never reaches the
+		// database. ErrNotFound is not an error here: a repeated delete shows
 		// the same page again (idempotent UX).
 		if id := r.PathValue("id"); isUUIDv7(id) {
 			err := svc.Delete(r.Context(), identity.UserID, id)
@@ -172,7 +172,7 @@ func formatCursor(c Cursor) string {
 
 // parseCursor decodes the output of formatCursor. An empty s is the start
 // of the list. A client can send any text, so parseCursor also validates
-// the id before it reaches the uuid cast.
+// the id and the time.
 func parseCursor(s string) (Cursor, error) {
 	if s == "" {
 		return Cursor{}, nil

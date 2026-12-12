@@ -9,12 +9,11 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/kczpl/yet-another-go-boilerplate/internal/auth"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/chat"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/note"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/triage"
@@ -56,13 +55,13 @@ const maxRequestBytes = 1 << 20
 // that it calls (models.LLM, models.SystemOne, or both), each with its
 // default model from cfg. reg gets the request metrics and the model
 // metrics; a nil reg discards them.
-func New(logger *slog.Logger, cfg config.Config, pool *pgxpool.Pool, models Models, reg *metrics.Registry) http.Handler {
+func New(logger *slog.Logger, cfg config.Config, db *database.DB, models Models, reg *metrics.Registry) http.Handler {
 	models = observeModels(models, logger, reg)
-	users := user.NewService(user.NewRepo(pool))
-	notes := note.NewService(note.NewRepo(pool))
+	users := user.NewService(user.NewRepo(db))
+	notes := note.NewService(note.NewRepo(db))
 	chats := chat.NewService(models.LLM, cfg.LLMModel)
 	triages := triage.NewService(models.SystemOne, cfg.SystemOneModel)
-	sessions := auth.NewService(auth.NewRepo(pool), sessionTTL, !cfg.Development())
+	sessions := auth.NewService(auth.NewRepo(db), sessionTTL, !cfg.Development())
 	loginLimiter := web.NewRateLimiter(loginInterval, loginBurst, cfg.ClientIPHeader)
 	chatLimiter := web.NewRateLimiter(chatInterval, chatBurst, cfg.ClientIPHeader)
 	triageLimiter := web.NewRateLimiter(triageInterval, triageBurst, cfg.ClientIPHeader)
@@ -100,7 +99,7 @@ func New(logger *slog.Logger, cfg config.Config, pool *pgxpool.Pool, models Mode
 	// "unmatched".
 	root := http.NewServeMux()
 	root.Handle("GET /livez", web.RecordRoute(handleLivez()))
-	root.Handle("GET /readyz", web.RecordRoute(handleReadyz(pool)))
+	root.Handle("GET /readyz", web.RecordRoute(handleReadyz(db)))
 	root.Handle("GET /static/", web.RecordRoute(web.Static()))
 	root.Handle("/", pageHandler)
 
@@ -132,11 +131,11 @@ func handleLivez() http.Handler {
 
 // handleReadyz reports that the process can serve requests: it pings the
 // database. A load balancer stops sending traffic while this probe fails.
-func handleReadyz(pool *pgxpool.Pool) http.Handler {
+func handleReadyz(db *database.DB) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if err := pool.Ping(ctx); err != nil {
+		if err := database.Ping(ctx, db); err != nil {
 			http.Error(w, "database unreachable", http.StatusServiceUnavailable)
 			return
 		}

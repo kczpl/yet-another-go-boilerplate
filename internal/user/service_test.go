@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
@@ -110,12 +111,17 @@ func TestAuthenticate(t *testing.T) {
 
 func TestUpdateProfile(t *testing.T) {
 	t.Parallel()
-	svc := newService(t)
+	db := testdb.New(t)
+	svc := user.NewService(user.NewRepo(db))
 
 	u, err := svc.Register(t.Context(), "bob@example.com", "Bob", "s3cret-pass")
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
+	// Set an earlier time so the test also detects a missing update
+	// when the database clock gives both writes the same time.
+	u.UpdatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	setUpdateTime(t, db, u.ID, u.UpdatedAt)
 
 	updated, err := svc.UpdateProfile(t.Context(), u.ID, "robert@example.com", "Robert")
 	if err != nil {
@@ -156,9 +162,9 @@ func TestGetUnknownID(t *testing.T) {
 
 func TestAuthenticateRejectsOversizedPasswordBeforeDatabase(t *testing.T) {
 	t.Parallel()
-	pool := testdb.New(t)
-	svc := user.NewService(user.NewRepo(pool))
-	pool.Close()
+	db := testdb.New(t)
+	svc := user.NewService(user.NewRepo(db))
+	testdb.Close(t, db)
 	_, err := svc.Authenticate(t.Context(), "unknown@example.com", strings.Repeat("x", 513))
 	if !errors.Is(err, user.ErrInvalidCredentials) {
 		t.Fatalf("error = %v, want ErrInvalidCredentials before database access", err)

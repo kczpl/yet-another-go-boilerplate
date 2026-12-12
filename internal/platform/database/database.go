@@ -14,6 +14,14 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 )
 
+// DB is the concrete connection pool that the app passes to each repository.
+type DB = pgxpool.Pool
+
+// Ping checks the connection for the readiness probe.
+func Ping(ctx context.Context, db *DB) error {
+	return db.Ping(ctx)
+}
+
 // defaultStatementTimeout stops a slow query before it holds a pool
 // connection for the whole request. The server cancels the statement, and
 // the caller gets an error.

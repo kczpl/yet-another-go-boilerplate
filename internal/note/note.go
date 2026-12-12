@@ -3,7 +3,7 @@
 //
 // The file layout is fixed. This file keeps the types and the errors.
 // service.go keeps the business rules. repository.go defines the storage
-// interface. postgres.go holds the SQL. http.go registers the routes and
+// interface. The repository holds the SQL. http.go registers the routes and
 // the handlers. templates/ keeps the HTML.
 package note
 
