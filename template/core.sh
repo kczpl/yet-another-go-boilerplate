@@ -4,7 +4,7 @@ set -euo pipefail
 # New features belong to both templates. Keep the adapters on their branch.
 core=(
   internal cmd/api/debug.go cmd/api/debug_test.go
-  justfile tools.mod tools.sum template .agents/skills .agents/rules/style.md
+  justfile .tool-versions tools.mod tools.sum template .agents/skills .agents/rules/style.md
   ':(exclude)internal/platform/database'
   ':(exclude)internal/platform/queue'
   ':(exclude)internal/platform/config'

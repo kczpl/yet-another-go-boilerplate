@@ -67,8 +67,10 @@ Built on two references:
 
 ## Quickstart
 
-You need Go (the version in `go.mod`) and
-[just](https://github.com/casey/just). `just test` runs the race
+Use the Go version in `go.mod` and install [just](https://github.com/casey/just).
+If you use mise or asdf, `.tool-versions` selects the same Go version.
+
+`just test` runs the race
 detector, which needs a C compiler such as gcc. The queue queries in
 [Operate the queue](#operate-the-queue) need the `sqlite3` CLI.
 

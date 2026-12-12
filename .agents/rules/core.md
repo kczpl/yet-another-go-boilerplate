@@ -481,8 +481,8 @@ This template optimizes for readability and agentic editing, not DRY:
 ## Use Current Go
 
 - `go.mod` pins the version (currently 1.27.5) and is authoritative. When
-  bumping, keep the Dockerfile (`golang:1.xx.y`) and the Go badge in
-  README.md in sync.
+  you update Go, set the same version in `tools.mod`, `.tool-versions`,
+  the Dockerfile and the Go badge in README.md.
 - Use: `any`, `for i := range n`, `min`/`max`, `cmp.Or` for defaults,
   `slices`/`maps`, `math/rand/v2`, `errors.Join`, `crypto/pbkdf2`,
   `uuid.NewV7`, `http.CrossOriginProtection`, `http.MaxBytesHandler`.
