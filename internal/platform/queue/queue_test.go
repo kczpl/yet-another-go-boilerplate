@@ -257,7 +257,7 @@ func TestFailedMessageRetriesWithBackoffThenDies(t *testing.T) {
 	if waiting(t, db) != 1 || lastError(t, db) != "boom" {
 		t.Fatalf("after the first failure: waiting %d, last error %q; want 1, boom", waiting(t, db), lastError(t, db))
 	}
-	if !strings.Contains(logs.String(), "message failed; it will retry") {
+	if !strings.Contains(logs.String(), "message failed; it will retry") || !strings.Contains(logs.String(), `"db_ms":`) {
 		t.Errorf("log has no retry record:\n%s", logs.String())
 	}
 	// Each retry waits for its backoff: 15 s, doubled on each retry, up to
@@ -306,10 +306,14 @@ func TestPermanentErrorSkipsTheRetries(t *testing.T) {
 func TestMessageWithoutHandlerRetries(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
-	w := newWorker(db, newClock(), io.Discard)
+	reg := metrics.New()
+	w := queue.NewWorker(db, slog.New(slog.DiscardHandler), reg)
 	w.Handle("test.known", time.Minute, noop)
 	send(t, db, "test.unknown", nil)
 	runDue(t, w, 1)
+	if got := reg.Value("queue_messages_total", "unknown", "retry"); got != 1 {
+		t.Errorf("unknown retries = %v, want 1", got)
+	}
 	if waiting(t, db) != 1 || !strings.Contains(lastError(t, db), "no handler") {
 		t.Fatalf("waiting %d, last error %q; want a retry without a handler", waiting(t, db), lastError(t, db))
 	}

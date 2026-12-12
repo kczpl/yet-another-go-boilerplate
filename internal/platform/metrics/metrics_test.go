@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
@@ -122,5 +123,40 @@ func TestCountLogsCountsWarningsAndErrors(t *testing.T) {
 	}
 	if got := reg.Value("log_records_total", "info"); got != 0 {
 		t.Errorf("info records = %v, want 0", got)
+	}
+}
+
+// TestSlowScrapeAllowsUpdates stops the reader in the middle of a large
+// metric. A request must still be able to update that metric.
+func TestSlowScrapeAllowsUpdates(t *testing.T) {
+	t.Parallel()
+	reg := metrics.New()
+	c := reg.Counter("active_total", "Test.", "route")
+	c.Inc(strings.Repeat("x", 8192))
+	reader, writer := io.Pipe()
+	defer func() { _ = reader.Close() }()
+	done := make(chan error, 1)
+	go func() {
+		done <- reg.WriteText(writer)
+		_ = writer.Close()
+	}()
+	if _, err := reader.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	updated := make(chan struct{})
+	go func() {
+		c.Inc("other")
+		close(updated)
+	}()
+	select {
+	case <-updated:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the collector blocked a counter update")
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

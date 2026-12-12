@@ -33,7 +33,7 @@ func TestOpenSetsThePragmasOnEachConnection(t *testing.T) {
 		conns = append(conns, conn)
 	}
 	for i, conn := range conns {
-		var foreignKeys, busyTimeout int
+		var foreignKeys, busyTimeout, walSizeLimit int
 		var journalMode string
 		if err := conn.QueryRowContext(t.Context(), "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
 			t.Fatalf("PRAGMA foreign_keys: %v", err)
@@ -44,9 +44,12 @@ func TestOpenSetsThePragmasOnEachConnection(t *testing.T) {
 		if err := conn.QueryRowContext(t.Context(), "PRAGMA journal_mode").Scan(&journalMode); err != nil {
 			t.Fatalf("PRAGMA journal_mode: %v", err)
 		}
-		if foreignKeys != 1 || busyTimeout != 5000 || journalMode != "wal" {
-			t.Errorf("connection %d: foreign_keys=%d busy_timeout=%d journal_mode=%s, want 1, 5000, wal",
-				i, foreignKeys, busyTimeout, journalMode)
+		if err := conn.QueryRowContext(t.Context(), "PRAGMA journal_size_limit").Scan(&walSizeLimit); err != nil {
+			t.Fatalf("PRAGMA journal_size_limit: %v", err)
+		}
+		if foreignKeys != 1 || busyTimeout != 5000 || journalMode != "wal" || walSizeLimit != 64<<20 {
+			t.Errorf("connection %d: foreign_keys=%d busy_timeout=%d journal_mode=%s journal_size_limit=%d, want 1, 5000, wal, %d",
+				i, foreignKeys, busyTimeout, journalMode, walSizeLimit, 64<<20)
 		}
 	}
 }
@@ -81,12 +84,12 @@ func TestOpenRejectsABadPath(t *testing.T) {
 func TestForeignKeysCascade(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
-	exec(t, db, "INSERT INTO users (id, email, name, password_hash) VALUES ('u1', 'a@example.com', 'A', 'x')")
-	exec(t, db, "INSERT INTO notes (id, user_id, text) VALUES ('n1', 'u1', 'note')")
-	if _, err := db.ExecContext(t.Context(), "INSERT INTO notes (id, user_id, text) VALUES ('n2', 'missing', 'note')"); err == nil {
+	exec(t, db, "INSERT INTO users (id, email, name, password_hash) VALUES ('0190a7e0-0000-7000-8000-000000000001', 'a@example.com', 'A', 'x')")
+	exec(t, db, "INSERT INTO notes (id, user_id, text) VALUES ('0190a7e0-0000-7000-8000-000000000002', '0190a7e0-0000-7000-8000-000000000001', 'note')")
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO notes (id, user_id, text) VALUES ('0190a7e0-0000-7000-8000-000000000003', '0190a7e0-0000-7000-8000-000000000004', 'note')"); err == nil {
 		t.Fatal("a note of a missing user was inserted")
 	}
-	exec(t, db, "DELETE FROM users WHERE id = 'u1'")
+	exec(t, db, "DELETE FROM users WHERE id = '0190a7e0-0000-7000-8000-000000000001'")
 	if n := count(t, db, "SELECT count(*) FROM notes"); n != 0 {
 		t.Fatalf("notes left = %d, want 0 after the delete of the owner", n)
 	}
@@ -354,10 +357,15 @@ func TestTracerWarnsAboutAWaitForTheWriteLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
 	}
-	release := time.AfterFunc(150*time.Millisecond, func() { _ = holder.Rollback() })
-	defer release.Stop()
-
+	defer func() { _ = holder.Rollback() }()
+	// Open the second connection before the timer starts. The tracer
+	// measures the wait at BEGIN only after the driver opens the file.
+	if err := db.PingContext(t.Context()); err != nil {
+		t.Fatalf("opening the second connection: %v", err)
+	}
 	ctx, stats := logging.WithStats(logging.WithAttrs(t.Context(), slog.String("request_id", "req-slow")))
+	release := time.AfterFunc(200*time.Millisecond, func() { _ = holder.Rollback() })
+	defer release.Stop()
 	err = database.WithTx(ctx, db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "SELECT 1")
 		return err
@@ -411,5 +419,66 @@ func TestQueryLogsOmitPrivateData(t *testing.T) {
 		if !strings.Contains(output, want) {
 			t.Errorf("log has no %s:\n%s", want, output)
 		}
+	}
+}
+
+func TestWithTxReleasesWriterAfterPanic(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	exec(t, db, "CREATE TABLE probe (id INTEGER PRIMARY KEY) STRICT")
+	func() {
+		defer func() {
+			if got := recover(); got != "stop" {
+				t.Fatalf("panic = %v, want stop", got)
+			}
+		}()
+		err := database.WithTx(t.Context(), db, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(t.Context(), "INSERT INTO probe VALUES (1)"); err != nil {
+				return err
+			}
+			panic("stop")
+		})
+		t.Fatalf("WithTx returned %v", err)
+	}()
+	if n := db.Stats().InUse; n != 0 {
+		t.Fatalf("connections in use after panic = %d, want 0", n)
+	}
+	exec(t, db, "INSERT INTO probe VALUES (1)")
+}
+
+func TestTracerCountsALateRowErrorOnce(t *testing.T) {
+	t.Parallel()
+	reg := metrics.New()
+	db, err := database.Open(t.Context(), filepath.Join(t.TempDir(), "rows.db"), slog.New(slog.DiscardHandler), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec(t, db, "CREATE TABLE probe (n INTEGER) STRICT")
+	exec(t, db, "INSERT INTO probe VALUES (1), (-9223372036854775808)")
+	ctx, stats := logging.WithStats(t.Context())
+	before := reg.Value("db_query_duration_seconds")
+	// The first row succeeds. The absolute value of the second number
+	// does not fit in an integer.
+	rows, err := db.QueryContext(ctx, "SELECT n, abs(n) FROM probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil || types[0].DatabaseTypeName() != "INTEGER" {
+		t.Fatalf("column type information lost: %v, %v", types, err)
+	}
+	if !rows.Next() || rows.Next() || rows.Err() == nil {
+		t.Fatalf("want one row and a query error, got %v", rows.Err())
+	}
+	if got := reg.Value("db_query_errors_total"); got != 1 {
+		t.Errorf("query errors = %v, want 1", got)
+	}
+	if got := reg.Value("db_query_duration_seconds") - before; got != 1 {
+		t.Errorf("duration samples = %v, want 1", got)
+	}
+	if n, _ := stats.Queries(); n != 1 {
+		t.Errorf("queries = %d, want 1", n)
 	}
 }

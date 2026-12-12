@@ -175,3 +175,39 @@ func TestRequestLogHasTheSchema(t *testing.T) {
 		t.Errorf("http_request_duration_seconds count = %v, want 1", got)
 	}
 }
+
+func TestAbortedResponseKeepsRequestMetrics(t *testing.T) {
+	t.Parallel()
+	var logs strings.Builder
+	logger := logging.New(&logs, slog.LevelInfo, logging.JSON)
+	reg := metrics.New()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /stream/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		if got := reg.Value("http_requests_in_flight"); got != 1 {
+			t.Errorf("in flight = %v, want 1", got)
+		}
+		_, _ = io.WriteString(w, "partial")
+		panic("stop")
+	})
+	h := web.LogRequests(logger, web.NewHTTPMetrics(reg), web.RecoverPanics(logger, web.RecordRoute(mux)))
+	func() {
+		defer func() {
+			if got := recover(); got != http.ErrAbortHandler {
+				t.Fatalf("panic = %v, want ErrAbortHandler", got)
+			}
+		}()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/stream/42", nil))
+	}()
+	if got := reg.Value("http_requests_in_flight"); got != 0 {
+		t.Errorf("in flight after abort = %v, want 0", got)
+	}
+	if got := reg.Value("http_aborted_requests_total", "GET /stream/{id}"); got != 1 {
+		t.Errorf("aborted = %v, want 1", got)
+	}
+	if got := reg.Value("http_requests_total", "GET /stream/{id}", "200"); got != 1 {
+		t.Errorf("requests = %v, want 1 with the original status", got)
+	}
+	if !strings.Contains(logs.String(), `"aborted":true`) || !strings.Contains(logs.String(), `"bytes":7`) {
+		t.Errorf("missing partial response summary in %s", logs.String())
+	}
+}

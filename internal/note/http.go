@@ -3,13 +3,13 @@ package note
 import (
 	"context"
 	"embed"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/auth"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
@@ -107,7 +107,7 @@ func handleNoteDelete(svc *Service) web.HandlerE {
 		// A malformed id is an unknown note. It never reaches the
 		// database. ErrNotFound is not an error here: a repeated delete shows
 		// the same page again (idempotent UX).
-		if id := r.PathValue("id"); isUUID(id) {
+		if id := r.PathValue("id"); isUUIDv7(id) {
 			err := svc.Delete(r.Context(), identity.UserID, id)
 			if err != nil && !errors.Is(err, ErrNotFound) {
 				return err
@@ -178,7 +178,7 @@ func parseCursor(s string) (Cursor, error) {
 		return Cursor{}, nil
 	}
 	createdAt, id, ok := strings.Cut(s, "_")
-	if !ok || !isUUID(id) {
+	if !ok || !isUUIDv7(id) {
 		return Cursor{}, errors.New("malformed cursor")
 	}
 	t, err := time.Parse(time.RFC3339Nano, createdAt)
@@ -188,17 +188,8 @@ func parseCursor(s string) (Cursor, error) {
 	return Cursor{CreatedAt: t, ID: id}, nil
 }
 
-// isUUID checks the canonical 8-4-4-4-12 form of the ids in the database.
-// It keeps garbage out of the queries: a malformed id is not found.
-func isUUID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	for _, i := range []int{8, 13, 18, 23} {
-		if s[i] != '-' {
-			return false
-		}
-	}
-	decoded, err := hex.DecodeString(strings.ReplaceAll(s, "-", ""))
-	return err == nil && len(decoded) == 16
+// isUUIDv7 accepts only the lowercase UUIDv7 form that the database stores.
+func isUUIDv7(s string) bool {
+	id, err := uuid.Parse(s)
+	return err == nil && id[6]>>4 == 7 && id[8]>>6 == 2 && id.String() == s
 }

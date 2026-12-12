@@ -42,6 +42,9 @@ func (s *logSink) records(t *testing.T) []map[string]any {
 		}
 		out = append(out, rec)
 	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("reading log records: %v", err)
+	}
 	s.buf.Reset()
 	return out
 }

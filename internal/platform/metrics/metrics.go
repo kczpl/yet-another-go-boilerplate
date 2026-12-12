@@ -8,7 +8,7 @@
 package metrics
 
 import (
-	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"math"
@@ -118,8 +118,8 @@ func (c *Counter) Add(v float64, values ...string) {
 		return
 	}
 	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
 	c.f.get(values).value += v
-	c.f.mu.Unlock()
 }
 
 // Inc adds 1 to the series of the label values.
@@ -140,8 +140,8 @@ func (g *Gauge) Set(v float64, values ...string) {
 		return
 	}
 	g.f.mu.Lock()
+	defer g.f.mu.Unlock()
 	g.f.get(values).value = v
-	g.f.mu.Unlock()
 }
 
 // Histogram counts observations in buckets, for example the durations of
@@ -232,14 +232,18 @@ func (r *Registry) WriteText(w io.Writer) error {
 	r.mu.Unlock()
 	slices.SortFunc(families, func(a, b *family) int { return strings.Compare(a.name, b.name) })
 
-	bw := bufio.NewWriter(w)
+	// A slow collector must never hold a lock that a request needs.
+	var buf bytes.Buffer
 	for _, f := range families {
-		f.write(bw)
+		f.write(&buf)
+		if _, err := buf.WriteTo(w); err != nil {
+			return err
+		}
 	}
-	return bw.Flush()
+	return nil
 }
 
-func (f *family) write(w *bufio.Writer) {
+func (f *family) write(w *bytes.Buffer) {
 	fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n", f.name, f.help, f.name, f.kind)
 	if f.fn != nil {
 		fmt.Fprintf(w, "%s %s\n", f.name, formatFloat(f.fn()))
@@ -262,7 +266,7 @@ func (f *family) write(w *bufio.Writer) {
 	}
 }
 
-func (f *family) writeHistogram(w *bufio.Writer, s *series) {
+func (f *family) writeHistogram(w *bytes.Buffer, s *series) {
 	var cumulative uint64
 	for i, upper := range f.buckets {
 		cumulative += s.counts[i]

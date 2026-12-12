@@ -367,18 +367,22 @@ func (w *Worker) logResult(ctx context.Context, msg Message, r result) {
 		w.logger.InfoContext(ctx, "message done", "duration_ms", took, "db_queries", r.queries, "db_ms", dbTime)
 	case r.stopped:
 		outcome = "stopped"
-		w.logger.InfoContext(ctx, "message stopped; it returns to the queue", "duration_ms", took, "db_queries", r.queries)
+		w.logger.InfoContext(ctx, "message stopped; it returns to the queue", "duration_ms", took, "db_queries", r.queries, "db_ms", dbTime)
 	case r.dead:
 		outcome = "dead"
 		w.logger.ErrorContext(ctx, "message failed; it goes to the dead letter queue",
-			"duration_ms", took, "db_queries", r.queries, "error", r.err)
+			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime, "error", r.err)
 	default:
 		outcome = "retry"
 		w.logger.WarnContext(ctx, "message failed; it will retry",
-			"duration_ms", took, "db_queries", r.queries, "error", r.err, "retry_in_ms", logging.Millis(r.delay))
+			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime, "error", r.err, "retry_in_ms", logging.Millis(r.delay))
 	}
-	w.metrics.messages.Inc(msg.Type, outcome)
-	w.metrics.duration.Observe(r.took.Seconds(), msg.Type)
+	typ := msg.Type
+	if _, ok := w.handlers[typ]; !ok {
+		typ = "unknown"
+	}
+	w.metrics.messages.Inc(typ, outcome)
+	w.metrics.duration.Observe(r.took.Seconds(), typ)
 }
 
 // logError logs err. It ignores a nil error and an error after the end of

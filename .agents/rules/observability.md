@@ -65,9 +65,9 @@ The summary records:
 | `slow request` | WARN | the same keys; the request took 1 s or more (not an event stream) |
 | `request error` | ERROR | `method`, `path`, `status`, `error`; a 5xx or an error with an internal cause |
 | `message done` | INFO | `duration_ms`, `db_queries`, `db_ms` |
-| `message stopped; it returns to the queue` | INFO | `duration_ms`, `db_queries` |
-| `message failed; it will retry` | WARN | `duration_ms`, `db_queries`, `error`, `retry_in_ms` |
-| `message failed; it goes to the dead letter queue` | ERROR | `duration_ms`, `db_queries`, `error` |
+| `message stopped; it returns to the queue` | INFO | `duration_ms`, `db_queries`, `db_ms` |
+| `message failed; it will retry` | WARN | `duration_ms`, `db_queries`, `db_ms`, `error`, `retry_in_ms` |
+| `message failed; it goes to the dead letter queue` | ERROR | `duration_ms`, `db_queries`, `db_ms`, `error` |
 | `model call` | INFO | `kind`, `model`, `outcome`, `duration_ms`, `input_tokens`, `output_tokens`, and `first_text_ms` + `stop_reason` (LLM) or `model_version` + `questions` (System One) |
 | `process failed` | ERROR | `error`; the error that stops the process or a command, for example a port in use |
 | `slow query` | WARN | `sql`, `duration_ms`, `failed`; the query took 100 ms or more |
@@ -115,7 +115,9 @@ message. The database tracer adds each query and each BEGIN to it.
 `database/sql` has no tracer hook. `database.Open` wraps the connector of
 the driver (`internal/platform/database/tracer.go`), as the documentation
 of `sqlite.NewConnector` describes. The wrapper forwards each optional
-interface of the connection. It does not trace a prepared statement: the
+interface of the connection. A query with rows ends when the caller
+closes the rows. The time includes the scan and any wait between rows.
+A failure on a later row counts once. The wrapper does not trace a prepared statement: the
 app does not prepare statements.
 `web.RecordRoute` records the route pattern: it wraps the pages mux and
 each handler of the outer mux. An attribute that inner
@@ -131,6 +133,8 @@ example `user_id`.
 
 | Metric | Type | Labels |
 |---|---|---|
+| `http_requests_in_flight` | gauge | |
+| `http_aborted_requests_total` | counter | `route` |
 | `http_requests_total` | counter | `route`, `status` |
 | `http_request_duration_seconds` | histogram | `route` |
 | `db_query_duration_seconds` | histogram | (BEGIN IMMEDIATE included) |
@@ -148,6 +152,16 @@ example `user_id`.
 | `process_uptime_seconds` | gauge | |
 | `build_info` | gauge | `service`, `version` |
 
+A request that leaves the handler through a panic or
+`http.ErrAbortHandler` after the response starts keeps its HTTP status.
+The summary adds `aborted=true`. Status 0 means that the connection
+closed before any header went out. A panic that returns the error page
+counts as a normal 500.
+
+The worker uses the label `type="unknown"` for all message types without
+a handler. The log retains the original `message_type`. This keeps the
+number of time series independent of unexpected values in the queue.
+
 ### Add a Metric
 
 - Register it once, where the code that records it is constructed:
@@ -164,10 +178,17 @@ example `user_id`.
 
 ## Debug a Problem
 
+Use `just activity` for a summary of the last 1000 logged requests.
+It groups requests by route and shows the p95 time, maximum query count,
+maximum database time, and counts of 4xx, 5xx, and aborted responses.
+Use `just trace <slowest_request_id>` to inspect one request. A higher
+log level can omit INFO records. Use the metrics for all requests.
+
 Start the app with `just app`, or with `just compose`. Then:
 
-1. `just errors` shows each WARN and ERROR record. Each record has a
-   `request_id` or a `message_id`.
+1. `just errors` shows each WARN and ERROR record. Use the
+   `request_id` or `message_id` for a request or job. Process errors
+   have a `service` field and can have no request or job id.
 2. `just trace <id>` shows all records of that request or message: the
    request record, the error, the slow queries, and the model calls.
 3. `just slow` shows each record that took 250 ms or more
@@ -207,6 +228,9 @@ baseline, the new value, the impact, the ceiling, and a mark:
 ❌ above the ceiling. A ❌ fails the run, and so does a value without a
 budget or a budget without a value.
 
+- Each scenario must return HTTP 200 and emit one summary per request
+  with query statistics. The totals exclude the initial data load.
+  Run the budgets apart from other builds and tests on the same host.
 - `just budget` runs it and prints the report. `just ci` runs it too.
 - When the run fails, find the cause with the records and the metrics,
   and fix it. A new query in a hot path, an unbounded query, and a large

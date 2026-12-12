@@ -473,7 +473,7 @@ This template optimizes for readability and agentic editing, not DRY:
 
 ## Use Current Go
 
-- `go.mod` pins the version (currently 1.27.4) and is authoritative. When
+- `go.mod` pins the version (currently 1.27.5) and is authoritative. When
   bumping, keep the Dockerfile (`golang:1.xx.y`) and the Go badge in
   README.md in sync.
 - Use: `any`, `for i := range n`, `min`/`max`, `cmp.Or` for defaults,
@@ -481,7 +481,7 @@ This template optimizes for readability and agentic editing, not DRY:
   `uuid.NewV7`, `http.CrossOriginProtection`, `http.MaxBytesHandler`.
 - Loop variables are per-iteration — never write `x := x` captures.
 - `gofmt -l -w .` before finishing any task. `just lint` must pass — it
-  runs `go vet`, `go fix -diff` (the Go modernizers; run `go fix ./...`
+  runs `just architecture`, `go vet`, `go fix -diff` (the Go modernizers; run `go fix ./...`
   to apply them), staticcheck with all checks, errcheck, exhaustive,
   sloglint, deadcode, `go mod tidy -diff`, `go mod verify`, and the
   gofmt check. `tools.mod` pins the version of each tool. See
@@ -489,9 +489,21 @@ This template optimizes for readability and agentic editing, not DRY:
 
 ## Development Checks
 
+- `just architecture` runs the import tests in
+  `internal/app/architecture_test.go`. It needs no database. `just lint`
+  runs it first. It reads the Go imports in `cmd`, `internal`, and
+  `migrations`, including tests and files with build tags. New features
+  need no entry in a list.
+- A feature can use the provider interfaces. Only the app selects a
+  provider. Keep driver imports in the repository files of a feature.
+  The tests may import their own package and `internal/testdb`. The
+  `adduser` command in `cmd/api` uses `internal/user` directly.
+  A failure gives the file, line, and import. Fix the dependency there.
+  Add a case to `TestArchitectureRules` for a new rule.
+
 - `just types` compiles all packages and tests with the Go compiler. Go does
   not need a separate type checker. The recipe does not run tests or use a DB.
-- `just complexity` uses pinned gocognit. Cognitive complexity must be <= 10
+- `just complexity` uses pinned gocognit with `-exact-recursion`. Cognitive complexity must be <= 10
   in application code and test support (`internal/testdb`). Test functions
   are excluded because sequential assertions do not model application flow.
   Keep tests readable; do not split them merely to lower a score.

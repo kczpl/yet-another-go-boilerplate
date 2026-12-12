@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
@@ -20,8 +21,8 @@ func TestWorkerDeletesExpiredSessions(t *testing.T) {
 		INSERT INTO users (id, email, name, password_hash)
 		VALUES ('0193a4b8-0000-7000-8000-000000000001', 'worker@example.com', 'Worker Test', 'x');
 		INSERT INTO sessions (token_hash, user_id, expires_at) VALUES
-			('expired', '0193a4b8-0000-7000-8000-000000000001', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')),
-			('live', '0193a4b8-0000-7000-8000-000000000001', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 hour'));`)
+			(printf('%064x', 1), '0193a4b8-0000-7000-8000-000000000001', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')),
+			(printf('%064x', 2), '0193a4b8-0000-7000-8000-000000000001', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 hour'));`)
 	if err != nil {
 		t.Fatalf("seeding sessions: %v", err)
 	}
@@ -43,8 +44,8 @@ func TestWorkerDeletesExpiredSessions(t *testing.T) {
 	if err := db.QueryRowContext(t.Context(), "SELECT group_concat(token_hash) FROM sessions").Scan(&token); err != nil {
 		t.Fatalf("reading sessions: %v", err)
 	}
-	if token != "live" {
-		t.Errorf("sessions left = %q, want live", token)
+	if token != strings.Repeat("0", 63)+"2" {
+		t.Errorf("sessions left = %q, want only the live session", token)
 	}
 	// The slot of this hour is spent.
 	if handled, err := w.RunDue(t.Context()); err != nil || handled != 0 {

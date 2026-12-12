@@ -44,6 +44,10 @@ db := testdb.New(t) // private, fully migrated SQLite file in t.TempDir()
   codes, redirects, and rendered HTML. Test both paths for every mutation:
   htmx (fragment swap) and the plain form (redirect / full page) —
   including delete (`POST /notes/{id}/delete`). The files:
+  - `architecture_test.go` checks the import rules without a database.
+    Run it with `just architecture`.
+  - `schema_test.go` checks constraints with direct SQL. Check the
+    specific database error so that a different failure cannot pass.
   - `client_test.go` — the test client and the shared helpers. Use them
     instead of a hand-made request or recorder:
     - Build: `newClient`, `newClientWithModels`, `register`.
@@ -157,7 +161,7 @@ db := testdb.New(t) // private, fully migrated SQLite file in t.TempDir()
 ## Checks
 
 - The repository has no CI/CD pipeline. Run `just ci` (lint, types,
-  complexity, tests, and vulncheck) on your machine before each commit.
+  complexity, tests, budgets, and vulncheck) on your machine before each commit.
   `just test` passes extra arguments safely and disables result caching
   so database tests run on every invocation.
 - `cmd/api/main_test.go` runs `run` as production does: `migrate`,

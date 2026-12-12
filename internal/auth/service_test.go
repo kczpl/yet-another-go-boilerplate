@@ -159,7 +159,7 @@ func TestDeleteExpiredRemovesOnlyExpiredSessions(t *testing.T) {
 	_, err := db.ExecContext(t.Context(), `
 		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1005)
 		INSERT INTO sessions (token_hash, user_id, expires_at)
-		SELECT 'expired-' || i, @user_id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour') FROM n`,
+		SELECT printf('%064x', i), @user_id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour') FROM n`,
 		sql.Named("user_id", other))
 	if err != nil {
 		t.Fatalf("seeding expired sessions: %v", err)

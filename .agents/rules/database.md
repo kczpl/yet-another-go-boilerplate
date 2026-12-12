@@ -64,9 +64,9 @@ driver: it is pure Go, so the build needs no C compiler
   UUIDv7) or the `rowid` (the session cap in `internal/auth/sqlite.go`).
 - The repository creates each id in Go as a UUIDv7:
   `uuid.NewV7().String()` (the standard library package `uuid`). The id
-  column is `TEXT PRIMARY KEY NOT NULL`. No uuid library.
+  column is `TEXT PRIMARY KEY NOT NULL`.
 - In Go, ids are plain `string`. Validate path-parameter ids with the local
-  `isUUID` helper (see `internal/note/http.go`) and treat garbage as not
+  `isUUIDv7` helper (see `internal/note/http.go`) and treat garbage as not
   found.
 
 ## Queries at Scale
@@ -140,6 +140,7 @@ driver: it is pure Go, so the build needs no C compiler
 | `foreign_keys` | `on` | SQLite enforces `REFERENCES` and `ON DELETE CASCADE` only with it. |
 | `busy_timeout` | 5 s | A writer waits this long for the write lock, then gets an error. |
 | `synchronous` | `NORMAL` | A commit does not wait for fsync. A power loss can lose the last commits; the file stays consistent. |
+| `journal_size_limit` | 64 MiB | SQLite can trim a large WAL when it resets the file. The active WAL can still grow. |
 | `_txlock` | `immediate` | A transaction takes the write lock at `BEGIN`, so two transactions cannot deadlock on a lock upgrade. |
 
 - SQLite lets one connection write at a time. A single `INSERT`,
@@ -224,6 +225,23 @@ driver: it is pure Go, so the build needs no C compiler
   file, delete the `-wal` and `-shm` files next to it, and start the app.
   An old WAL file can damage the restored file. Test a restore before
   you depend on the backups.
+
+## Constraints on application data
+
+- Use the `enforce_storage_contract` migration as the example for new
+  tables. Check UUIDv7 on each resource key. A foreign key inherits the
+  allowed values from its parent. Sessions use the 64 lowercase hex
+  digits of a SHA-256 hash as their key.
+- Count bytes for the 254-byte email limit. Count characters for names
+  and notes. Reject empty password hashes and blank names and notes.
+  The service trims Unicode whitespace. SQL also rejects text that
+  contains only ASCII whitespace.
+- Keep UUIDs lowercase and hyphenated. Check the version and variant.
+  Reject NUL explicitly because `length(TEXT)` stops at NUL. For a time
+  column, compare the UTC text with its normalized value with `IS`.
+  A comparison with `=` can return NULL and let an invalid time pass.
+- Test a new constraint with direct SQL in `internal/app/schema_test.go`.
+  Keep the service validation tests too.
 
 ## Migrations
 

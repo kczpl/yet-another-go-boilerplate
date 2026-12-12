@@ -73,8 +73,8 @@ func TestMigrateRollsBackFailedFile(t *testing.T) {
 func TestMigrateRebuildKeepsTheChildRows(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
-	exec(t, db, "INSERT INTO users (id, email, name, password_hash) VALUES ('u1', 'a@example.com', 'A', 'x')")
-	exec(t, db, "INSERT INTO notes (id, user_id, text) VALUES ('n1', 'u1', 'note')")
+	exec(t, db, "INSERT INTO users (id, email, name, password_hash) VALUES ('0190a7e0-0000-7000-8000-000000000001', 'a@example.com', 'A', 'x')")
+	exec(t, db, "INSERT INTO notes (id, user_id, text) VALUES ('0190a7e0-0000-7000-8000-000000000002', '0190a7e0-0000-7000-8000-000000000001', 'note')")
 	files := fstest.MapFS{"9001_rebuild_users.sql": {Data: []byte(`
 		CREATE TABLE users_new (
 			id            TEXT PRIMARY KEY NOT NULL,
@@ -100,7 +100,7 @@ func TestMigrateRebuildKeepsTheChildRows(t *testing.T) {
 func TestMigrateRejectsABrokenForeignKey(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
-	files := fstest.MapFS{"9001_orphan.sql": {Data: []byte("INSERT INTO notes (id, user_id, text) VALUES ('n1', 'missing', 'note')")}}
+	files := fstest.MapFS{"9001_orphan.sql": {Data: []byte("INSERT INTO notes (id, user_id, text) VALUES ('0190a7e0-0000-7000-8000-000000000002', '0190a7e0-0000-7000-8000-000000000004', 'note')")}}
 	err := database.Migrate(t.Context(), db, files)
 	if err == nil || !strings.Contains(err.Error(), "refers to a missing row of users") {
 		t.Fatalf("Migrate = %v, want a foreign key error", err)

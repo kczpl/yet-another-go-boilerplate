@@ -10,3 +10,6 @@ Dockerfile
 justfile
 tools.mod
 tools.sum
+
+.logs/
+perf/results.json

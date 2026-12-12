@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -156,8 +157,8 @@ func (c *tracedConn) ExecContext(ctx context.Context, query string, args []drive
 	return res, err
 }
 
-// QueryContext measures the time until the driver returns the rows.
-// SQLite computes the first row in that time; the later rows add little.
+// QueryContext measures a query until the caller closes its rows.
+// SQLite can fail after it returns the first row.
 func (c *tracedConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	q, ok := c.conn.(driver.QueryerContext)
 	if !ok {
@@ -165,8 +166,46 @@ func (c *tracedConn) QueryContext(ctx context.Context, query string, args []driv
 	}
 	start := time.Now()
 	rows, err := q.QueryContext(ctx, query, args)
-	c.t.record(ctx, query, time.Since(start), err)
-	return rows, err
+	// If another driver has different column methods, pass its rows
+	// through and measure only the initial call.
+	result, ok := rows.(sqliteRows)
+	if err != nil || !ok {
+		c.t.record(ctx, query, time.Since(start), err)
+		return rows, err
+	}
+	return &tracedRows{sqliteRows: result, t: c.t, ctx: ctx, query: query, start: start}, nil
+}
+
+// sqliteRows keeps the column information that the SQLite driver supplies.
+type sqliteRows interface {
+	driver.RowsColumnTypeDatabaseTypeName
+	driver.RowsColumnTypeLength
+	driver.RowsColumnTypeNullable
+	driver.RowsColumnTypePrecisionScale
+	driver.RowsColumnTypeScanType
+}
+
+type tracedRows struct {
+	sqliteRows
+	t     *tracer
+	ctx   context.Context
+	query string
+	start time.Time
+	err   error
+}
+
+func (r *tracedRows) Next(dest []driver.Value) error {
+	err := r.sqliteRows.Next(dest)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return err
+}
+
+func (r *tracedRows) Close() error {
+	err := r.sqliteRows.Close()
+	r.t.record(r.ctx, r.query, time.Since(r.start), errors.Join(r.err, err))
+	return err
 }
 
 func (c *tracedConn) Ping(ctx context.Context) error {

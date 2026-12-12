@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -115,9 +116,13 @@ func newLogger(cfg config.Config, service string, stdout io.Writer) (*slog.Logge
 		if err := os.MkdirAll(filepath.Dir(cfg.LogFile), 0o750); err != nil {
 			return nil, nil, fmt.Errorf("creating the log directory: %w", err)
 		}
-		f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
 			return nil, nil, fmt.Errorf("opening LOG_FILE: %w", err)
+		}
+		if err := resetLog(f, cfg.DatabasePath); err != nil {
+			_ = f.Close()
+			return nil, nil, fmt.Errorf("resetting LOG_FILE: %w", err)
 		}
 		copies = append(copies, f)
 		closeLog = func() { _ = f.Close() }
@@ -125,6 +130,28 @@ func newLogger(cfg config.Config, service string, stdout io.Writer) (*slog.Logge
 	logger := logging.New(stdout, cfg.LogLevel, format, copies...).With(
 		"service", service, "version", logging.Version(), "env", cfg.Env)
 	return logger, closeLog, nil
+}
+
+// resetLog checks the open file before it removes the previous records.
+// A link can give a database file a second name.
+func resetLog(f *os.File, databasePath string) error {
+	logInfo, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		info, err := os.Stat(databasePath + suffix)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if os.SameFile(info, logInfo) {
+			return errors.New("LOG_FILE must be separate from the SQLite files")
+		}
+	}
+	return f.Truncate(0)
 }
 
 // openDatabase opens the database at path. When migrate is true, it also

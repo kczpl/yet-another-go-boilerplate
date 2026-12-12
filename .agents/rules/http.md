@@ -16,7 +16,7 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 
 ## Composition & Routes
 
-- `app.New(logger, cfg, db, models)` builds the complete handler: repositories →
+- `app.New(logger, cfg, db, models, reg)` builds the complete handler: repositories →
   services → feature routes → middleware. Tests construct the exact same
   handler as production. `cmd/api` adds only `http.Server` around it.
 - Each feature exposes `Routes(mux, logger, deps...)` in its `http.go` and
@@ -64,8 +64,8 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 - `LogRequests` puts the request id in the response header and adds it to
   the request's log attributes with `logging.WithAttrs`. `LoadIdentity`
   adds `user_id` to the context passed to authenticated handlers. Log calls
-  with that context include both attributes. The outer access log has the
-  request id; it does not receive the inner user context.
+  with that context include both attributes. The request summary also gets
+  `user_id` from `logging.Stats` when the user has a session.
 
 ## Handlers
 

@@ -1,7 +1,7 @@
 # yet-another-go-boilerplate
 
 <p align="center">
-  <img alt="Go" src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?logo=go&logoColor=white">
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go&logoColor=white">
   <img alt="net/http" src="https://img.shields.io/badge/net%2Fhttp-stdlib-00ADD8?logo=go&logoColor=white">
   <img alt="SQLite" src="https://img.shields.io/badge/SQLite-3.54-003B57?logo=sqlite&logoColor=white">
   <img alt="modernc.org/sqlite" src="https://img.shields.io/badge/modernc.org%2Fsqlite-pure%20Go-003B57?logo=go&logoColor=white">
@@ -230,6 +230,11 @@ with only the methods that it calls. `app.New` passes B's service in. When
 a page needs the HTML of another feature, the browser loads it with htmx
 (`hx-get`). The `/me` dashboard shows its cards this way.
 
+Run `just architecture` after you add a package. It reports the source
+line for a feature that imports another feature, a platform package that
+imports a feature, or a feature that uses the database driver outside
+its repository. It also checks test imports and third-party packages.
+
 ## The database
 
 The app keeps all its data in one SQLite file at `DATABASE_PATH`.
@@ -244,6 +249,7 @@ connection:
 | `foreign_keys=on` | SQLite enforces `REFERENCES` and `ON DELETE CASCADE`. |
 | `busy_timeout=5s` | A writer waits up to 5 s for the write lock. Then it gets an error. |
 | `synchronous=NORMAL` | A commit does not wait for fsync. A power loss can lose the last commits, but the file stays consistent. |
+| `journal_size_limit=64MiB` | SQLite can trim a large WAL when it resets the file. The active WAL can still grow. |
 | `_txlock=immediate` | Each transaction takes the write lock at `BEGIN`, so two transactions cannot deadlock on a lock upgrade. |
 
 One process opens at most 10 connections. SQLite lets one connection
@@ -286,6 +292,15 @@ The data follows these rules:
   serializes two processes that migrate at the same time. Never edit an
   applied file. `just makemigration <name>` creates a new file with a
   timestamp prefix.
+
+The `enforce_storage_contract` migration checks existing users, notes,
+and sessions. It requires UUIDv7 resource ids, nonblank names and notes,
+a nonempty password hash, an email of at most 254 bytes, and 64 lowercase
+hex digits per session hash. SQLite rebuilds the three tables and checks
+UTC timestamps with milliseconds. Allow disk space for the copies and
+take a backup before the upgrade.
+If imported rows violate a check, the migration rolls back. Correct the
+source data before you retry. See the [database rules](.agents/rules/database.md).
 
 ### Back up and restore the database
 
@@ -346,9 +361,10 @@ This walkthrough adds a `toy` feature. The full checklist is in
 [`.agents/rules/core.md`](.agents/rules/core.md).
 
 1. **Schema.** Run `just makemigration create_toys` and write the SQL.
-   Use a `STRICT` table, `TEXT` ids, `TEXT` timestamps with the default
-   `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`, `TEXT` with a `CHECK`
-   instead of an enum, and an index on the owner plus the list order.
+   Use a `STRICT` table. Check the UUIDv7 format of the `TEXT` id and
+   the UTC format of each `TEXT` timestamp. Use the default
+   `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`. Use `TEXT` with a `CHECK`
+   for each enum. Add an index on the owner plus the list order.
    Migrations are append-only: to change a table, add a new file.
 2. **Copy.** Copy `internal/note/` to `internal/toy/` and rename the
    types.
@@ -734,11 +750,21 @@ Prometheus text format: requests by route and status, durations, queries,
 the connection pool, the queue, model calls and tokens, log errors, and
 the Go runtime.
 
+Check `http_requests_in_flight` for work that has yet to finish.
+If `http_aborted_requests_total` grows, find `aborted=true` in the
+request logs. A partial response can have status 200 even if a handler
+failed. Use its request id to find the error.
+
+Run `just activity` to see the p95 latency, maximum query count, 4xx,
+5xx, and aborted responses per route. Pass `slowest_request_id` to
+`just trace`. These commands use `jq` and the existing JSON logs.
+
 **Debug.** `just app` also writes JSON logs to `.logs/api.jsonl` and
 serves `/metrics` on `localhost:6060`:
 
 ```bash
-just errors        # the WARN and ERROR records, each with its request_id or message_id
+just activity      # Summarize the last 1000 requests by route.
+just errors        # Show WARN and ERROR records.
 just trace <id>    # all records of one request or one job message
 just slow 100      # everything that took 100 ms or more
 just metrics       # the counters of the app
@@ -766,7 +792,8 @@ the last run as the new baseline.
 ```bash
 just test                        # go test -race -count=1 -shuffle=on ./...
 just test -run TestNotes         # extra arguments go to go test
-just ci                          # lint, types, complexity, tests, vulncheck
+just architecture                # Check imports without a database.
+just ci                          # Run all checks, including performance budgets.
 ```
 
 The tests need no Docker and no database server. The race detector is
@@ -870,7 +897,7 @@ just errors / trace <id> / slow 250   # read the logs of the running app
 just metrics                          # the metrics of the app
 ```
 
-`just ci` runs lint (`go vet`, `go fix -diff`, staticcheck, errcheck,
+`just ci` runs lint (`just architecture`, `go vet`, `go fix -diff`, staticcheck, errcheck,
 exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
 gofmt), types, cognitive complexity (gocognit, at most 10), race tests
 on SQLite files in a random order (`-shuffle=on`), the performance
