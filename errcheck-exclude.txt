@@ -12,4 +12,3 @@ fmt.Fprintln
 // write, check the error of Close yourself.
 (io.Closer).Close
 (*net/http.Server).Close
-(*github.com/jackc/pgx/v5.Conn).Close

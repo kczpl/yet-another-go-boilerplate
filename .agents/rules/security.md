@@ -23,8 +23,7 @@ purpose.
 - The database stores only the SHA-256 hash of a token. Never store or
   log a raw token. A database leak must not let an attacker hijack a
   session.
-- SQL enforces expiry (`expires_at > now()` in the session query,
-  `internal/auth/postgres.go`). Do not check expiry in Go alone.
+- Each adapter must reject expired sessions in SQL.
 - The cookie flags are fixed. Outside development the cookie is
   `__Host-session_id` with `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`,
   and no `Domain`. The browser then refuses the cookie over plain HTTP and
@@ -32,12 +31,7 @@ purpose.
   it uses `session_id` without `Secure`. Do not weaken these flags.
 - A user keeps at most `maxSessionsPerUser` (10) sessions. `auth.Repo.Insert`
   removes the oldest sessions in the same transaction as the insert, so
-  logins cannot fill the table. The transaction locks the user row
-  before the insert, so concurrent logins for one user take turns.
-- The hourly job `auth.delete_expired_sessions` (`internal/auth/jobs.go`)
-  removes the expired sessions in batches of 1000. SQL rejects an expired
-  session also when the worker does not run; the job only keeps the table
-  small.
+  logins cannot fill the table. Enforce the cap under concurrent writes.
 - Accept the session token only from the cookie — never from a query
   parameter, a header, or a form field.
 
@@ -66,15 +60,11 @@ purpose.
 
 ## Input and Output
 
-- Bind external values as SQL parameters. Feature repositories use
-  `pgx.NamedArgs`; small fixed queries in platform and testdb may use `$1`.
-  Constant SQL fragments, such as a column list, may be concatenated.
-  Never interpolate user input into SQL. Testdb quotes generated database
-  names and names read from the database catalog with `pgx.Identifier`.
+- Bind external values as SQL parameters in each database adapter.
 - Every handler that reads form fields calls `r.ParseForm()` first and
   returns `web.BadRequest` on failure. This is where the body cap surfaces
   for form input. Handlers that use only the path need not parse a form.
-- Reject invalid UTF-8 and NUL in text sent to PostgreSQL.
+- Reject invalid UTF-8 and NUL in text sent to storage.
 - Validate and cap all user input in the service layer (lengths, allowed
   values). Database `CHECK` constraints are the backstop, not the first
   line of defense.
@@ -134,12 +124,12 @@ purpose.
   message per 5 seconds. A System One call is short, so the limit is
   higher than the chat limit. The service caps the message length.
 - Put a new limiter on each endpoint that is expensive or that guesses a
-  secret. Construct it in `app.New` and pass it to `Routes`.
+  secret. Construct it in `newHandler` and pass it to `Routes`.
 
 ## Debug Listener
 
 - `DEBUG_ADDR` starts `/metrics`, pprof, and expvar on a second listener
-  (`cmd/api/debug.go`) in the API and in the worker. `Config.Validate` accepts only a loopback address
+  (`internal/platform/debug/debug.go`) on application branches. `Config.Validate` accepts only a loopback address
   (`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`). The profiles show memory contents
   and internal state, so never expose this listener through the proxy or a
   published container port. Reach it with `kubectl port-forward` or SSH.
@@ -188,15 +178,9 @@ purpose.
   adapters return only the status code, and an error event of a stream
   becomes a fixed message. Never log keys. Do not log prompts, states, or
   answers: they can hold private text.
-- `DATABASE_URL` and `LOCAL_LLM_URL` can hold a password. A config error does not repeat the
+- URLs such as `LOCAL_LLM_URL` can hold a password. A config error does not repeat the
   URL.
-- A job payload holds ids and small values, never a key, a password, a
-  token, a prompt, or private text. The worker never logs a payload. The
-  log and the reason of a dead letter (`pgque.dead_letter`) get the error
-  of a failed run, so keep private text out of job errors.
-- PgQue roles are global: `pgque_reader` can read the batches of every
-  consumer. Do not grant the PgQue roles to an application that you do not
-  trust.
+- Keep secrets and user text out of job payloads, errors and logs.
 
 ## Not Included — Add Before Production
 
@@ -208,7 +192,7 @@ them before you expose the app publicly:
   Set `CLIENT_IP_HEADER` for that proxy.
 - **Limits for many replicas.** The login limit is per process. With many
   replicas, or for limits per account, move the counters to a shared store
-  (PostgreSQL or the proxy).
+  (storage or the proxy).
 - **Limits on other endpoints.** Only `POST /login`, `POST /chat`, and
   `POST /triage` have a limit in the app. Add a general request limit at
   the proxy.
@@ -217,25 +201,5 @@ them before you expose the app publicly:
   tokens per day), and set a spend limit at each provider. Set
   `LLM_MODEL` and `SYSTEMONE_MODEL` to real models, or remove
   `internal/chat` and `internal/triage`.
-- **A worker deployment.** Run `api worker` as its own deployment with a
-  stop grace period of at least 15 s. One worker is active; a second
-  replica takes over when it stops. Without a worker, PgQue makes no
-  ticks, the messages wait, and the expired sessions stay in the table.
-- **Metrics collection and tracing.** The app has structured logs,
-  probes, and `/metrics`, pprof, and expvar on the loopback debug
-  listener (observability.md). Scrape `/metrics` with an agent next to
-  the process (a sidecar or a node agent), never through the proxy. Add
-  tracing as the deployment needs it. Alert on
-  `log_records_total{level="error"}`, on the `message failed; it goes to the
-  dead letter queue` log record (ERROR), or on new rows in
-  `pgque.dead_letter`. Also alert when the `lag` of a consumer
-  (`pgque.get_consumer_info()`) grows: no worker is active, or it cannot
-  keep up. README "Operate the queue" has the queries.
-- **Backups, secret management, and monitoring of the database.**
-- **Separate database roles.** The app and the worker apply migrations
-  at startup, so their database role needs DDL rights. The PgQue
-  migration also creates the roles `pgque_reader`, `pgque_writer`, and
-  `pgque_admin`, so that role needs `CREATEROLE`, or an administrator
-  creates the three roles first. To run the app with a role without DDL
-  rights, move the migrations to a separate deploy step. Then grant
-  `pgque_writer` to the API role and `pgque_admin` to the worker role.
+- Check the production guide and deployment rules of the selected
+  application branch before release.

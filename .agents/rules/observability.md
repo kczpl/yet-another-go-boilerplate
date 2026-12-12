@@ -7,7 +7,8 @@ paths:
 
 # Observability Rules
 
-The app tells what it does in three ways:
+The core defines the log schema and metrics for both applications. The
+application branches also measure performance and database activity.
 
 - **Logs.** One JSON line per event, with one schema. Each request, each
   job message, and each model call writes one summary record.
@@ -35,10 +36,8 @@ metrics client, or an OpenTelemetry SDK.
 
 ## The Log Schema
 
-The process writes JSON outside development (`LOG_FORMAT=json`). The host
-recipes `just app` and `just worker` also write each record as JSON to
-`.logs/api.jsonl` and `.logs/worker.jsonl` (`LOG_FILE`). The files start
-empty at each start.
+The process writes JSON outside development (`LOG_FORMAT=json`).
+The application branches also support local files through `LOG_FILE`.
 
 Each record has these keys:
 
@@ -110,10 +109,9 @@ example `user_id`.
 
 ## Metrics
 
-`cmd/api` builds one `metrics.Registry` for each process and passes it to
-`database.Connect`, `app.New`, and `app.NewWorker`. The debug listener
-(`DEBUG_ADDR`, loopback only) serves it at `/metrics`. `just app` uses
-`localhost:6060`, and `just worker` uses `localhost:6061`.
+Each process passes one `metrics.Registry` to its components. The
+private listener in `internal/platform/debug` serves `/metrics` on
+loopback only.
 
 | Metric | Type | Labels |
 |---|---|---|
@@ -162,70 +160,8 @@ number of time series independent of unexpected values in the queue.
 
 ## Debug a Problem
 
-Use `just activity` for a summary of the last 1000 logged requests.
-It groups requests by route and shows the p95 time, maximum query count,
-maximum database time, and counts of 4xx, 5xx, and aborted responses.
-Use `just trace <slowest_request_id>` to inspect one request. A higher
-log level can omit INFO records. Use the metrics for all requests.
-
-Start the app with `just app` (and `just worker`), or with
-`just compose`. Then:
-
-1. `just errors` shows each WARN and ERROR record. Use the
-   `request_id` or `message_id` for a request or job. Process errors
-   have a `service` field and can have no request or job id.
-2. `just trace <id>` shows all records of that request or message: the
-   request record, the error, the slow queries, and the model calls.
-3. `just slow` shows each record that took 250 ms or more
-   (`just slow 50` sets another limit). Compare `duration_ms` with `db_ms`
-   and with the `model call` records to find the slow part.
-4. `just metrics` shows the counters of the API (`just metrics 6061` for
-   the worker). Look at the 5xx statuses in `http_requests_total`, at
-   `db_pool_empty_acquire_total` (requests wait for a connection), at
-   `queue_messages_total{outcome="dead"}`, and at `log_records_total`.
-5. For the queue, run the queries of README "Operate the queue".
-6. For a memory or CPU problem, use pprof on the debug listener:
-   `go tool pprof http://localhost:6060/debug/pprof/heap`.
-
-`just logs` prints all records as JSON lines; filter them with `jq`. A
-response header `X-Request-ID` gives the id of one browser request.
-
-## Performance Budgets
-
-`TestPerformanceBudgets` (`internal/app/budget_test.go`) runs the full
-handler against a real database without the race detector. It seeds
-10,000 notes, sends each scenario 300 times, and measures:
-
-- the p95 latency of `GET /me`, `GET /notes` (the first page and a page
-  at row 9,000), and `POST /notes`;
-- the queries per request of each scenario, from the request records;
-- the memory allocated per request of each scenario;
-- the slowest database time of one request, and the slow queries;
-- the WARN and ERROR records of the run (the ceiling is 0);
-- the live heap after the run, the binary size, and the static assets.
-
-`perf/budgets.json` holds a ceiling for each value. `perf/baseline.json`
-holds the accepted values. The run writes `perf/results.json` and
-`perf/report.md` (both gitignored). The report is a table with the
-baseline, the new value, the impact, the ceiling, and a mark:
-✅ within the ceiling, ⚠️ above the baseline by more than the tolerance,
-❌ above the ceiling. A ❌ fails the run, and so does a value without a
-budget or a budget without a value.
-
-- Each scenario must return HTTP 200 and emit one summary per request
-  with query statistics. The totals exclude the initial data load.
-  Run the budgets apart from other builds and tests on the same host.
-- `just budget` runs it and prints the report. `just ci` runs it too.
-- When the run fails, find the cause with the records and the metrics,
-  and fix it. A new query in a hot path, an unbounded query, and a large
-  template are the usual causes.
-- When a change makes a value better or worse on purpose, run
-  `just budget-accept` and commit `perf/baseline.json` with the change.
-- When a feature adds a hot page, add a scenario in
-  `TestPerformanceBudgets` and its budgets in `perf/budgets.json`.
-- The queries per request have a ceiling equal to the current count. A
-  new query in a page is then a visible decision.
-- The latency ceilings leave room for a slower machine. The query counts
-  and the allocations do not depend on the machine; keep them tight.
-- Put the report in the description of a pull request that changes a
-  value.
+Run `just test -run TestAnonymousRoutes` on the core for the public HTTP
+paths. On an application branch, use `just activity`, `just errors`,
+`just trace <id>`, `just slow` and `just metrics`. Read the application
+rules for queue metrics and performance budgets. Run `just budget` on
+both applications after a change to a hot path.
