@@ -64,6 +64,9 @@ Built on two references:
 
 ## Quickstart
 
+Use the Go version in `go.mod` and install [just](https://github.com/casey/just).
+If you use mise or asdf, `.tool-versions` selects the same Go version.
+
 ```bash
 cp .env.example .env
 just compose                                # full stack in Docker, or:
