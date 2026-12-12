@@ -19,22 +19,23 @@ func TestArchitecture(t *testing.T) {
 	if !ok || info.Main.Path == "" {
 		t.Fatal("cannot read the module path")
 	}
-	for _, root := range []string{"cmd", "internal", "migrations"} {
-		err := fs.WalkDir(os.DirFS("../.."), root, func(file string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() && entry.Name() == "testdata" {
+	err := fs.WalkDir(os.DirFS("../.."), ".", func(file string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if file != "." && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata" || entry.Name() == "vendor") {
 				return fs.SkipDir
 			}
-			if !entry.IsDir() && strings.HasSuffix(file, ".go") {
-				checkImports(t, info.Main.Path, file)
-			}
 			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
 		}
+		if strings.HasSuffix(file, ".go") {
+			checkImports(t, info.Main.Path, file)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -62,7 +63,10 @@ func importViolation(module, file, dep string) string {
 	local, ok := strings.CutPrefix(dep, module+"/")
 	if !ok {
 		host, _, _ := strings.Cut(dep, "/")
-		driver := dep == driverModule || strings.HasPrefix(dep, driverModule+"/")
+		if driverModule == "" && (dep == "database/sql" || strings.HasPrefix(dep, "database/sql/")) {
+			return "keep SQL on the database branches"
+		}
+		driver := driverModule != "" && (dep == driverModule || strings.HasPrefix(dep, driverModule+"/"))
 		if strings.Contains(host, ".") && !driver {
 			return "use the standard library or the project database driver"
 		}
@@ -118,11 +122,7 @@ func TestArchitectureRules(t *testing.T) {
 		{"internal/cart/http.go", module + "/internal/auth", true},
 		{"internal/cart/service.go", module + "/internal/user", false},
 		{"internal/cart/service.go", "net/http", false},
-		{"internal/cart/service.go", driverModule, false},
-		{"internal/cart/service_test.go", driverModule, false},
 		{"internal/cart/service_test.go", "database/sql", false},
-		{"internal/cart/" + driverPrefix + "_test.go", driverModule, true},
-		{"internal/cart/" + driverPrefix + ".go", driverModule, true},
 		{"internal/cart/service.go", module + "/internal/platform/llm/anthropic", false},
 		{"internal/cart/service_test.go", module + "/internal/cart", true},
 		{"internal/cart/service_test.go", module + "/internal/user", false},
@@ -135,6 +135,27 @@ func TestArchitectureRules(t *testing.T) {
 	} {
 		if reason := importViolation(module, tt.file, tt.dep); (reason == "") != tt.allowed {
 			t.Errorf("%s imports %s: reason %q, want allowed = %v", tt.file, tt.dep, reason, tt.allowed)
+		}
+	}
+}
+
+// TestArchitectureDriver checks the adapter boundary on each branch.
+func TestArchitectureDriver(t *testing.T) {
+	const module = "example.org/shop"
+	if driverModule == "" {
+		for _, dep := range []string{"database/sql", "database/sql/driver", "example.org/driver"} {
+			if importViolation(module, "internal/platform/database/db.go", dep) == "" {
+				t.Errorf("the core accepts %q", dep)
+			}
+		}
+		return
+	}
+	for _, suffix := range []string{".go", "_test.go"} {
+		if importViolation(module, "internal/cart/service"+suffix, driverModule) == "" {
+			t.Errorf("service%s accepts the driver", suffix)
+		}
+		if reason := importViolation(module, "internal/cart/"+driverPrefix+suffix, driverModule); reason != "" {
+			t.Error(reason)
 		}
 	}
 }

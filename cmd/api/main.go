@@ -24,6 +24,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/debug"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
@@ -240,7 +241,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, db *sql.
 
 	errCh := make(chan error, 1)
 	if cfg.DebugAddr != "" {
-		debugSrv, err := startDebugServer(cfg.DebugAddr, debugHandler(reg), logger)
+		debugSrv, err := debug.StartServer(cfg.DebugAddr, debug.Handler(reg), logger)
 		if err != nil {
 			return err
 		}

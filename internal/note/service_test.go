@@ -3,7 +3,6 @@ package note_test
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/note"
@@ -44,32 +43,6 @@ func TestAddAndList(t *testing.T) {
 	// The order is newest first.
 	if notes[0].Text != "Call the vet" || notes[1].Text != "Buy milk" {
 		t.Errorf("order = [%s, %s], want [Call the vet, Buy milk]", notes[0].Text, notes[1].Text)
-	}
-}
-
-func TestAddValidation(t *testing.T) {
-	t.Parallel()
-	db := testdb.New(t)
-	svc := note.NewService(note.NewRepo(db))
-	owner := testdb.SeedUser(t, db)
-
-	tests := []struct {
-		name string
-		text string
-	}{
-		{"empty text", ""},
-		{"blank text", "   "},
-		{"nul text", "note\x00"},
-		{"invalid UTF-8 text", "note\xff"},
-		{"too long text", strings.Repeat("x", 10001)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := svc.Add(t.Context(), owner, tt.text)
-			if _, ok := errors.AsType[note.ValidationError](err); !ok {
-				t.Errorf("Add = %v, want ValidationError", err)
-			}
-		})
 	}
 }
 

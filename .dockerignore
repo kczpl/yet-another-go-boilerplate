@@ -9,7 +9,9 @@ docker-compose.yml
 Dockerfile
 justfile
 database.just
-template/
+branch.just
+maintenance/
+.gitattributes
 tools.mod
 tools.sum
 

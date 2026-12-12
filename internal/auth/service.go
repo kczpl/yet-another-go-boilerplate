@@ -90,6 +90,9 @@ func (s *Service) End(ctx context.Context, w http.ResponseWriter, r *http.Reques
 func (s *Service) DeleteExpired(ctx context.Context) (int, error) {
 	total := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
 		n, err := s.repo.DeleteExpired(ctx, expiredBatch)
 		total += n
 		if err != nil || n < expiredBatch {
