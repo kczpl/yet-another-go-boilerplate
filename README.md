@@ -1,7 +1,7 @@
 # yet-another-go-boilerplate
 
 <p align="center">
-  <img alt="Go" src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?logo=go&logoColor=white">
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go&logoColor=white">
   <img alt="net/http" src="https://img.shields.io/badge/net%2Fhttp-stdlib-00ADD8?logo=go&logoColor=white">
   <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white">
   <img alt="pgx" src="https://img.shields.io/badge/pgx-v5-336791?logo=postgresql&logoColor=white">
@@ -224,15 +224,31 @@ with only the methods that it calls. `app.New` passes B's service in. When
 a page needs the HTML of another feature, the browser loads it with htmx
 (`hx-get`). The `/me` dashboard shows its cards this way.
 
+Run `just architecture` after you add a package. It reports the source
+line for a feature that imports another feature, a platform package that
+imports a feature, or a feature that uses the database driver outside
+its repository. It also checks test imports and third-party packages.
+
+### Database constraints
+
+The `enforce_storage_contract` migration checks existing users, notes,
+and sessions. It requires UUIDv7 resource ids, nonblank names and notes,
+a nonempty password hash, an email of at most 254 bytes, and 64 lowercase
+hex digits per session hash. PostgreSQL also checks that timestamps are
+finite. Allow for table scans and locks on a populated database.
+If imported rows violate a check, the migration rolls back. Correct the
+source data before you retry. See the [database rules](.agents/rules/database.md).
+
 ## Build a feature
 
 This walkthrough adds a `toy` feature. The full checklist is in
 [`.agents/rules/core.md`](.agents/rules/core.md).
 
 1. **Schema.** Run `just makemigration create_toys` and write the SQL.
-   Use `uuidv7()` keys, `timestamptz`, `text` with a `CHECK` instead of an
-   enum, and an index on the owner plus the list order. Migrations are
-   append-only: to change a table, add a new file.
+   Set `DEFAULT uuidv7()` and check the version of the id. Use finite
+   `timestamptz` values and `text` with a `CHECK` for each enum. Add an
+   index on the owner plus the list order. To change a table, add a
+   migration file.
 2. **Copy.** Copy `internal/note/` to `internal/toy/` and rename the
    types.
 3. **Rules.** Put the validation and the decisions in `service.go`. Each
@@ -687,11 +703,21 @@ Prometheus text format: requests by route and status, durations, queries,
 the connection pool, the queue, model calls and tokens, log errors, and
 the Go runtime.
 
+Check `http_requests_in_flight` for work that has yet to finish.
+If `http_aborted_requests_total` grows, find `aborted=true` in the
+request logs. A partial response can have status 200 even if a handler
+failed. Use its request id to find the error.
+
+Run `just activity` to see the p95 latency, maximum query count, 4xx,
+5xx, and aborted responses per route. Pass `slowest_request_id` to
+`just trace`. These commands use `jq` and the existing JSON logs.
+
 **Debug.** `just app` and `just worker` also write JSON logs to `.logs/`
 and serve `/metrics` on `localhost:6060` and `localhost:6061`:
 
 ```bash
-just errors        # the WARN and ERROR records, each with its request_id or message_id
+just activity      # Summarize the last 1000 requests by route.
+just errors        # Show WARN and ERROR records.
 just trace <id>    # all records of one request or one job message
 just slow 100      # everything that took 100 ms or more
 just metrics       # the counters of the API (just metrics 6061: the worker)
@@ -719,7 +745,8 @@ the last run as the new baseline.
 ```bash
 just test                        # starts postgres-test, runs go test -race ./...
 just test -run TestNotes         # extra arguments go to go test
-just ci                          # lint, types, complexity, tests, vulncheck
+just architecture                # Check imports without a database.
+just ci                          # Run all checks, including performance budgets.
 ```
 
 `just test` starts a PostgreSQL container for tests on port 5433. It keeps
@@ -821,7 +848,7 @@ just errors / trace <id> / slow 250   # read the logs of the running app
 just metrics                          # the metrics of the API (6061: the worker)
 ```
 
-`just ci` runs lint (`go vet`, `go fix -diff`, staticcheck, errcheck,
+`just ci` runs lint (`just architecture`, `go vet`, `go fix -diff`, staticcheck, errcheck,
 exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
 gofmt), types, cognitive complexity (gocognit, at most 10), race tests
 against PostgreSQL in a random order (`-shuffle=on`), the performance

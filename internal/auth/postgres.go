@@ -33,11 +33,15 @@ func (r *Repo) Insert(ctx context.Context, userID, tokenHash string, ttl time.Du
 		"older_to_keep": max(keep-1, 0),
 	}
 	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
-		// The database clock sets expires_at. Get compares against the
-		// same clock.
+		// Logins for one user must take turns. The next statement sees
+		// the sessions that the previous login committed.
+		if _, err := tx.Exec(ctx, "SELECT id FROM users WHERE id = @user_id FOR NO KEY UPDATE", args); err != nil {
+			return err
+		}
+		// Start the session after the wait for the lock.
 		_, err := tx.Exec(ctx, `
-			INSERT INTO sessions (token_hash, user_id, expires_at)
-			VALUES (@token_hash, @user_id, now() + @ttl::interval)`, args)
+			INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
+			VALUES (@token_hash, @user_id, statement_timestamp(), statement_timestamp() + @ttl::interval)`, args)
 		if err != nil {
 			return err
 		}
@@ -47,7 +51,7 @@ func (r *Repo) Insert(ctx context.Context, userID, tokenHash string, ttl time.Du
 			DELETE FROM sessions WHERE token_hash IN (
 				SELECT token_hash FROM sessions
 				WHERE user_id = @user_id AND token_hash <> @token_hash
-				ORDER BY created_at DESC
+				ORDER BY created_at DESC, token_hash DESC
 				OFFSET @older_to_keep
 			)`, args)
 		return err

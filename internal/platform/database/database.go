@@ -4,6 +4,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -31,7 +32,8 @@ const defaultStatementTimeout = "5s"
 func Connect(ctx context.Context, url string, logger *slog.Logger, reg *metrics.Registry) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {
-		return nil, fmt.Errorf("parsing database url: %w", err)
+		// A parse error can contain the password of a malformed URL.
+		return nil, errors.New("invalid DATABASE_URL: check the connection string and pool settings")
 	}
 	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
 		cfg.ConnConfig.RuntimeParams["statement_timeout"] = defaultStatementTimeout

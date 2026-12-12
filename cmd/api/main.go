@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,10 +33,19 @@ import (
 func main() {
 	ctx := context.Background()
 	if err := run(ctx, os.Args, os.Getenv, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		// run logs the errors that occur after the logger exists.
+		if _, logged := errors.AsType[loggedError](err); !logged {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 }
+
+// loggedError is an error that run wrote to the log. main does not print
+// it a second time.
+type loggedError struct{ error }
+
+func (e loggedError) Unwrap() error { return e.error }
 
 // command is a subcommand. It runs after the migrations. The process exits
 // when the command returns.
@@ -71,7 +81,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	reg.Gauge("build_info", "The version of the binary. The value is always 1.", "service", "version").Set(1, name, logging.Version())
 	logger = metrics.CountLogs(logger, reg)
 
-	pool, err := database.Connect(ctx, cfg.DatabaseURL, logger, reg)
+	if err := start(ctx, name, cmd, env{cfg: cfg, logger: logger, reg: reg, stdout: stdout}); err != nil {
+		logger.Error("process failed", "error", err)
+		return loggedError{err}
+	}
+	return nil
+}
+
+// start opens the database and runs the command.
+func start(ctx context.Context, name string, cmd command, e env) error {
+	pool, err := database.Connect(ctx, e.cfg.DatabaseURL, e.logger, e.reg)
 	if err != nil {
 		return fmt.Errorf("connecting to postgres: %w", err)
 	}
@@ -81,15 +100,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 		return fmt.Errorf("running migrations: %w", err)
 	}
 	// Only the long-running processes serve the debug listener.
-	if cfg.DebugAddr != "" && (name == "api" || name == "worker") {
-		debugSrv, err := startDebugServer(cfg.DebugAddr, debugHandler(reg), logger)
+	if e.cfg.DebugAddr != "" && (name == "api" || name == "worker") {
+		debugSrv, err := startDebugServer(e.cfg.DebugAddr, debugHandler(e.reg), e.logger)
 		if err != nil {
 			return err
 		}
 		defer debugSrv.Close()
-		logger.Info("debug server started", "addr", cfg.DebugAddr)
+		e.logger.Info("debug server started", "addr", e.cfg.DebugAddr)
 	}
-	return cmd(ctx, env{cfg: cfg, pool: pool, logger: logger, reg: reg, stdout: stdout})
+	e.pool = pool
+	return cmd(ctx, e)
 }
 
 // newLogger builds the logger of the process. Each record has the service
@@ -174,8 +194,12 @@ func serve(ctx context.Context, e env) error {
 	}
 	defer srv.Close()
 
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return fmt.Errorf("listening: %w", err)
+	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
+	go func() { errCh <- srv.Serve(ln) }()
 	e.logger.Info("server started", "addr", srv.Addr)
 
 	select {

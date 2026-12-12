@@ -65,9 +65,10 @@ The summary records:
 | `slow request` | WARN | the same keys; the request took 1 s or more (not an event stream) |
 | `request error` | ERROR | `method`, `path`, `status`, `error`; a 5xx or an error with an internal cause |
 | `message done` | INFO | `duration_ms`, `db_queries`, `db_ms` |
-| `message failed; it will retry` | WARN | `duration_ms`, `db_queries`, `error`, `retry_in_ms` |
-| `message failed; it goes to the dead letter queue` | ERROR | `duration_ms`, `db_queries`, `error` |
+| `message failed; it will retry` | WARN | `duration_ms`, `db_queries`, `db_ms`, `error`, `retry_in_ms` |
+| `message failed; it goes to the dead letter queue` | ERROR | `duration_ms`, `db_queries`, `db_ms`, `error` |
 | `model call` | INFO | `kind`, `model`, `outcome`, `duration_ms`, `input_tokens`, `output_tokens`, and `first_text_ms` + `stop_reason` (LLM) or `model_version` + `questions` (System One) |
+| `process failed` | ERROR | `error` for a command or a server failure after the logger starts |
 | `slow query` | WARN | `sql`, `duration_ms`, `rows`, `failed`; the query took 100 ms or more |
 | `query` | DEBUG | the same keys, for each query |
 
@@ -103,7 +104,7 @@ The summary records:
 `logging.WithStats(ctx)` starts the `logging.Stats` of one unit of work.
 `web.LogRequests` starts it for each request, and the worker for each
 message. The database tracer adds each query to it.
-`web.RecordRoute(mux)` records the route pattern. An attribute that inner
+`web.RecordRoute` records the page, static, or probe route pattern. An attribute that inner
 code adds with `logging.WithAttrs` also reaches the summary record, for
 example `user_id`.
 
@@ -116,6 +117,8 @@ example `user_id`.
 
 | Metric | Type | Labels |
 |---|---|---|
+| `http_requests_in_flight` | gauge | |
+| `http_aborted_requests_total` | counter | `route` |
 | `http_requests_total` | counter | `route`, `status` |
 | `http_request_duration_seconds` | histogram | `route` |
 | `db_query_duration_seconds` | histogram | |
@@ -133,6 +136,16 @@ example `user_id`.
 | `process_uptime_seconds` | gauge | |
 | `build_info` | gauge | `service`, `version` |
 
+A request that leaves the handler through a panic or
+`http.ErrAbortHandler` after the response starts keeps its HTTP status.
+The summary adds `aborted=true`. Status 0 means that the connection
+closed before any header went out. A panic that returns the error page
+counts as a normal 500.
+
+The worker uses the label `type="unknown"` for all message types without
+a handler. The log retains the original `message_type`. This keeps the
+number of time series independent of unexpected values in the queue.
+
 ### Add a Metric
 
 - Register it once, where the code that records it is constructed:
@@ -149,11 +162,18 @@ example `user_id`.
 
 ## Debug a Problem
 
+Use `just activity` for a summary of the last 1000 logged requests.
+It groups requests by route and shows the p95 time, maximum query count,
+maximum database time, and counts of 4xx, 5xx, and aborted responses.
+Use `just trace <slowest_request_id>` to inspect one request. A higher
+log level can omit INFO records. Use the metrics for all requests.
+
 Start the app with `just app` (and `just worker`), or with
 `just compose`. Then:
 
-1. `just errors` shows each WARN and ERROR record. Each record has a
-   `request_id` or a `message_id`.
+1. `just errors` shows each WARN and ERROR record. Use the
+   `request_id` or `message_id` for a request or job. Process errors
+   have a `service` field and can have no request or job id.
 2. `just trace <id>` shows all records of that request or message: the
    request record, the error, the slow queries, and the model calls.
 3. `just slow` shows each record that took 250 ms or more
@@ -192,6 +212,9 @@ baseline, the new value, the impact, the ceiling, and a mark:
 ❌ above the ceiling. A ❌ fails the run, and so does a value without a
 budget or a budget without a value.
 
+- Each scenario must return HTTP 200 and emit one summary per request
+  with query statistics. The totals exclude the initial data load.
+  Run the budgets apart from other builds and tests on the same host.
 - `just budget` runs it and prints the report. `just ci` runs it too.
 - When the run fails, find the cause with the records and the metrics,
   and fix it. A new query in a hot path, an unbounded query, and a large

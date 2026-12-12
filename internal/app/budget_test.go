@@ -74,6 +74,7 @@ func TestPerformanceBudgets(t *testing.T) {
 	deepCursor := seedNotes(t, c.pool, "perf@example.com")
 	_ = logs.records(t)
 	warningsBefore := warnings(reg)
+	slowBefore := reg.Value("db_slow_queries_total")
 
 	results := map[string]float64{}
 	for _, s := range []scenario{
@@ -91,7 +92,7 @@ func TestPerformanceBudgets(t *testing.T) {
 		measureScenario(t, c, &logs, s, results)
 	}
 
-	results["db.slow_queries"] = reg.Value("db_slow_queries_total")
+	results["db.slow_queries"] = reg.Value("db_slow_queries_total") - slowBefore
 	results["logs.warnings_and_errors"] = warnings(reg) - warningsBefore
 	runtime.GC()
 	results["process.heap_live_mib"] = reg.Value("go_heap_live_bytes") / (1 << 20)
@@ -124,12 +125,22 @@ func measureScenario(t *testing.T, c *client, logs *logSink, s scenario, results
 	runtime.ReadMemStats(&after)
 
 	var maxQueries, maxDBTime float64
+	var summaries int
 	for _, rec := range logs.records(t) {
 		if rec["msg"] != "request" && rec["msg"] != "slow request" {
 			continue
 		}
-		maxQueries = max(maxQueries, rec["db_queries"].(float64))
-		maxDBTime = max(maxDBTime, rec["db_ms"].(float64))
+		summaries++
+		queries, ok := rec["db_queries"].(float64)
+		dbTime, timed := rec["db_ms"].(float64)
+		if !ok || !timed || queries < 1 {
+			t.Fatalf("%s: missing query statistics in %v", s.id, rec)
+		}
+		maxQueries = max(maxQueries, queries)
+		maxDBTime = max(maxDBTime, dbTime)
+	}
+	if summaries != measuredRequests {
+		t.Fatalf("%s: got %d request records, want %d", s.id, summaries, measuredRequests)
 	}
 	results[s.id+".p95_ms"] = percentile(latencies, 0.95)
 	results[s.id+".db_queries"] = maxQueries
@@ -140,7 +151,7 @@ func measureScenario(t *testing.T, c *client, logs *logSink, s scenario, results
 func sendOK(t *testing.T, c *client, s scenario) {
 	t.Helper()
 	rec := c.send(s.request())
-	if rec.Code >= 400 {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("%s: status %d", s.id, rec.Code)
 	}
 }
@@ -206,8 +217,11 @@ func staticSize(t *testing.T) float64 {
 			return err
 		}
 		info, err := d.Info()
+		if err != nil {
+			return err
+		}
 		total += info.Size()
-		return err
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("reading the static assets: %v", err)

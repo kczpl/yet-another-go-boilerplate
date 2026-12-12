@@ -156,7 +156,7 @@ func TestDeleteExpiredRemovesOnlyExpiredSessions(t *testing.T) {
 	// The expired rows belong to another user, so the session cap of
 	// owner does not remove them. 1005 rows need two cleanup batches.
 	other := seedUser(t, pool)
-	_, err := pool.Exec(t.Context(), `INSERT INTO sessions (token_hash, user_id, expires_at) SELECT n::text, $1, now() - interval '1 hour' FROM generate_series(1, 1005) n`, other)
+	_, err := pool.Exec(t.Context(), `INSERT INTO sessions (token_hash, user_id, expires_at) SELECT lpad(n::text, 64, '0'), $1, now() - interval '1 hour' FROM generate_series(1, 1005) n`, other)
 	if err != nil {
 		t.Fatalf("seeding expired sessions: %v", err)
 	}
@@ -212,5 +212,36 @@ func TestStartCapsSessionsPerUser(t *testing.T) {
 	// The cap counts per user.
 	if _, err := svc.Identify(t.Context(), requestWith(otherCookie)); err != nil {
 		t.Errorf("session of another user = %v, want valid", err)
+	}
+}
+
+func TestConcurrentLoginsRespectSessionCap(t *testing.T) {
+	t.Parallel()
+	pool := testdb.New(t)
+	svc := auth.NewService(auth.NewRepo(pool), time.Hour, true)
+	owner := seedUser(t, pool)
+	for range 10 {
+		startSession(t, svc, owner)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 12)
+	for range cap(results) {
+		go func() {
+			<-start
+			results <- svc.Start(t.Context(), httptest.NewRecorder(), owner)
+		}()
+	}
+	close(start)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Errorf("concurrent Start: %v", err)
+		}
+	}
+	var count int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM sessions WHERE user_id = $1", owner).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 10 {
+		t.Errorf("sessions after concurrent logins = %d, want 10", count)
 	}
 }

@@ -32,7 +32,8 @@ purpose.
   it uses `session_id` without `Secure`. Do not weaken these flags.
 - A user keeps at most `maxSessionsPerUser` (10) sessions. `auth.Repo.Insert`
   removes the oldest sessions in the same transaction as the insert, so
-  logins cannot fill the table.
+  logins cannot fill the table. The transaction locks the user row
+  before the insert, so concurrent logins for one user take turns.
 - The hourly job `auth.delete_expired_sessions` (`internal/auth/jobs.go`)
   removes the expired sessions in batches of 1000. SQL rejects an expired
   session also when the worker does not run; the job only keeps the table
@@ -82,7 +83,7 @@ purpose.
   data.
 - Streamed model text reaches the page only as text: `append(string)` or
   `textContent` in `static/app.js`. Never use `innerHTML` for it.
-- Validate path-parameter ids with `isUUID` before a uuid cast; treat
+- Validate path-parameter ids with `isUUIDv7` before a uuid cast; treat
   garbage as not found (see `internal/note/http.go`).
 
 ## Response Headers and Body Limits
@@ -187,7 +188,7 @@ purpose.
   adapters return only the status code, and an error event of a stream
   becomes a fixed message. Never log keys. Do not log prompts, states, or
   answers: they can hold private text.
-- `LOCAL_LLM_URL` can hold a password. A config error does not repeat the
+- `DATABASE_URL` and `LOCAL_LLM_URL` can hold a password. A config error does not repeat the
   URL.
 - A job payload holds ids and small values, never a key, a password, a
   token, a prompt, or private text. The worker never logs a payload. The

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
@@ -21,6 +22,8 @@ const slowRequest = time.Second
 
 // HTTPMetrics holds the request metrics that LogRequests records.
 type HTTPMetrics struct {
+	active   atomic.Int64
+	aborted  *metrics.Counter
 	requests *metrics.Counter
 	duration *metrics.Histogram
 }
@@ -28,10 +31,13 @@ type HTTPMetrics struct {
 // NewHTTPMetrics registers the request metrics in reg. A nil reg discards
 // them.
 func NewHTTPMetrics(reg *metrics.Registry) *HTTPMetrics {
-	return &HTTPMetrics{
+	m := &HTTPMetrics{
+		aborted:  reg.Counter("http_aborted_requests_total", "Requests that aborted before the handler returned.", "route"),
 		requests: reg.Counter("http_requests_total", "Number of HTTP requests by route pattern and status code.", "route", "status"),
 		duration: reg.Histogram("http_request_duration_seconds", "Duration of HTTP requests by route pattern.", metrics.DurationBuckets(), "route"),
 	}
+	reg.GaugeFunc("http_requests_in_flight", "Requests that the server handles now.", func() float64 { return float64(m.active.Load()) })
+	return m
 }
 
 // LogRequests logs one summary record per request and records the request
@@ -51,50 +57,74 @@ func LogRequests(logger *slog.Logger, m *HTTPMetrics, next http.Handler) http.Ha
 		}
 		w.Header().Set("X-Request-ID", requestID)
 		ctx := logging.WithAttrs(r.Context(), slog.String("request_id", requestID))
-		ctx, stats := logging.WithStats(ctx)
+		ctx, _ = logging.WithStats(ctx)
 		r = r.WithContext(ctx)
 
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		m.active.Add(1)
+		completed := false
+		defer func() {
+			m.active.Add(-1)
+			m.record(logger, r, rec, time.Since(start), !completed)
+		}()
 		next.ServeHTTP(rec, r)
-		took := time.Since(start)
-
-		route := cmp.Or(stats.Route(), "unmatched")
-		m.requests.Inc(route, strconv.Itoa(rec.status))
-		m.duration.Observe(took.Seconds(), route)
-
-		// Do not log health probes. They drown out real traffic. The
-		// metrics still count them.
-		if r.URL.Path == "/livez" || r.URL.Path == "/readyz" {
-			return
-		}
-		level, msg := slog.LevelInfo, "request"
-		if took >= slowRequest && !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") {
-			level, msg = slog.LevelWarn, "slow request"
-		}
-		queries, dbTime := stats.Queries()
-		attrs := append(stats.Attrs(),
-			slog.String("method", r.Method),
-			slog.String("route", route),
-			slog.String("path", r.URL.Path),
-			slog.Int("status", rec.status),
-			slog.Float64("duration_ms", logging.Millis(took)),
-			slog.Int64("bytes", rec.bytes),
-			slog.Int("db_queries", queries),
-			slog.Float64("db_ms", logging.Millis(dbTime)),
-		)
-		logger.LogAttrs(ctx, level, msg, attrs...)
+		completed = true
 	})
 }
 
-// RecordRoute serves mux and records the route pattern of the request for
-// the request log and the metrics. Wrap each mux with it.
-func RecordRoute(mux *http.ServeMux) http.Handler {
+// record also runs when a handler aborts a partial response. Keep the
+// status that reached the client. A zero means that no header went out.
+func (m *HTTPMetrics) record(logger *slog.Logger, r *http.Request, rec *statusRecorder, took time.Duration, aborted bool) {
+	ctx := r.Context()
+	stats := logging.StatsFrom(ctx)
+	route := cmp.Or(stats.Route(), "unmatched")
+	if aborted {
+		m.aborted.Inc(route)
+		if !rec.wroteHeader {
+			rec.status = 0
+		}
+	}
+	m.requests.Inc(route, strconv.Itoa(rec.status))
+	m.duration.Observe(took.Seconds(), route)
+
+	// Do not log health probes. They drown out real traffic. The
+	// metrics still count them.
+	if !aborted && (r.URL.Path == "/livez" || r.URL.Path == "/readyz") {
+		return
+	}
+	level, msg := slog.LevelInfo, "request"
+	if took >= slowRequest && !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") {
+		level, msg = slog.LevelWarn, "slow request"
+	}
+	queries, dbTime := stats.Queries()
+	attrs := append(stats.Attrs(),
+		slog.String("method", r.Method),
+		slog.String("route", route),
+		slog.String("path", r.URL.Path),
+		slog.Int("status", rec.status),
+		slog.Float64("duration_ms", logging.Millis(took)),
+		slog.Int64("bytes", rec.bytes),
+		slog.Int("db_queries", queries),
+		slog.Float64("db_ms", logging.Millis(dbTime)),
+	)
+	if aborted {
+		attrs = append(attrs, slog.Bool("aborted", true))
+	}
+	logger.LogAttrs(ctx, level, msg, attrs...)
+}
+
+// RecordRoute serves h and records the route pattern of the request for
+// the request log and the metrics. Wrap a mux whose patterns are the
+// routes, or a handler that a mux calls. Do not wrap a mux that only
+// passes requests to the next middleware: its pattern then hides the
+// requests that the middleware stops ("unmatched").
+func RecordRoute(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The mux sets r.Pattern on this request. The deferred call also
-		// runs when a handler panics.
+		// A mux sets r.Pattern on this request. The deferred call also runs
+		// when a handler panics.
 		defer func() { logging.StatsFrom(r.Context()).SetRoute(r.Pattern) }()
-		mux.ServeHTTP(w, r)
+		h.ServeHTTP(w, r)
 	})
 }
 

@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -26,9 +27,9 @@ func TestWorkerDeletesExpiredSessions(t *testing.T) {
 			RETURNING id
 		)
 		INSERT INTO sessions (token_hash, user_id, expires_at)
-		SELECT 'expired', id, now() - interval '1 hour' FROM u
+		SELECT repeat('a', 64), id, now() - interval '1 hour' FROM u
 		UNION ALL
-		SELECT 'live', id, now() + interval '1 hour' FROM u`)
+		SELECT repeat('b', 64), id, now() + interval '1 hour' FROM u`)
 	if err != nil {
 		t.Fatalf("seeding sessions: %v", err)
 	}
@@ -51,8 +52,8 @@ func TestWorkerDeletesExpiredSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading sessions: %v", err)
 	}
-	if len(left) != 1 || left[0] != "live" {
-		t.Errorf("sessions left = %v, want [live]", left)
+	if len(left) != 1 || left[0] != strings.Repeat("b", 64) {
+		t.Errorf("sessions left = %v, want only the live session", left)
 	}
 	// The slot of this hour is spent.
 	if handled, err := w.RunDue(t.Context()); err != nil || handled != 0 {

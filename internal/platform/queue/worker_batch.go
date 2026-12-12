@@ -199,22 +199,27 @@ func runHandler(ctx context.Context, c *Consumer, msg Message) (err error) {
 // metrics. It never logs the payload.
 func (w *Worker) logResult(ctx context.Context, c *Consumer, r result) {
 	outcome := "done"
+	took, dbTime := logging.Millis(r.took), logging.Millis(r.dbTime)
 	switch {
 	case r.err == nil:
-		w.logger.InfoContext(ctx, "message done", "duration_ms", logging.Millis(r.took),
-			"db_queries", r.queries, "db_ms", logging.Millis(r.dbTime))
+		w.logger.InfoContext(ctx, "message done", "duration_ms", took,
+			"db_queries", r.queries, "db_ms", dbTime)
 	case r.dead:
 		outcome = "dead"
 		w.logger.ErrorContext(ctx, "message failed; it goes to the dead letter queue",
-			"duration_ms", logging.Millis(r.took), "db_queries", r.queries, "error", r.err)
+			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime, "error", r.err)
 	default:
 		outcome = "retry"
 		w.logger.WarnContext(ctx, "message failed; it will retry",
-			"duration_ms", logging.Millis(r.took), "db_queries", r.queries, "error", r.err,
+			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime, "error", r.err,
 			"retry_in_ms", logging.Millis(r.delay))
 	}
-	w.metrics.messages.Inc(c.queue, r.msg.Type, outcome)
-	w.metrics.duration.Observe(r.took.Seconds(), c.queue, r.msg.Type)
+	typ := r.msg.Type
+	if _, ok := c.handlers[typ]; !ok {
+		typ = "unknown"
+	}
+	w.metrics.messages.Inc(c.queue, typ, outcome)
+	w.metrics.duration.Observe(r.took.Seconds(), c.queue, typ)
 }
 
 // backoff returns the delay before the next delivery after retries

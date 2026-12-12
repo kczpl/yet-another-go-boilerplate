@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -131,5 +136,55 @@ func TestRunWorkerStopsWithTheContext(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run worker: %v", err)
+	}
+}
+
+func TestRunLogsAStartupFailureOnce(t *testing.T) {
+	t.Parallel()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	base, _ := testEnv(t)
+	file := filepath.Join(t.TempDir(), "api.jsonl")
+	getenv := func(key string) string {
+		switch key {
+		case "HOST":
+			return "127.0.0.1"
+		case "PORT":
+			return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+		case "LOG_FILE":
+			return file
+		}
+		return base(key)
+	}
+	err = run(t.Context(), []string{"api"}, getenv, io.Discard)
+	if _, ok := errors.AsType[loggedError](err); !ok {
+		t.Fatalf("run on a busy port returned %v, want a logged error", err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := string(data)
+	if strings.Count(logs, `"msg":"process failed"`) != 1 || !strings.Contains(logs, `"level":"ERROR"`) || strings.Contains(logs, "server started") {
+		t.Fatalf("unexpected startup log: %s", logs)
+	}
+}
+
+func TestRunDoesNotLogMalformedDatabaseURL(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	getenv := func(key string) string {
+		if key == "DATABASE_URL" {
+			return "postgres://app:private-value%zz@host/app"
+		}
+		return ""
+	}
+	err := run(t.Context(), []string{"api", "migrate"}, getenv, &out)
+	if err == nil || !strings.Contains(out.String(), "DATABASE_URL") ||
+		strings.Contains(err.Error()+out.String(), "private-value") {
+		t.Fatal("expected a safe DATABASE_URL error")
 	}
 }

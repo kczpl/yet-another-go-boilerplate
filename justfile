@@ -1,5 +1,6 @@
 set dotenv-load
 set positional-arguments
+set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # tools.mod pins the versions of the check tools: staticcheck, errcheck,
 # exhaustive, sloglint, deadcode, gocognit, and govulncheck. go.mod stays
@@ -38,11 +39,28 @@ logs:
   if compgen -G ".logs/*.jsonl" > /dev/null; then
     cat .logs/*.jsonl
   else
-    docker compose logs --no-color --no-log-prefix api worker 2>/dev/null
+    docker compose logs --no-color --no-log-prefix api worker
   fi
 
-# Show the warnings and the errors. Each record has a request_id or a
-# message_id: pass it to `just trace`.
+# Summarize the last 1000 requests by route.
+activity:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  just logs | jq -cR 'fromjson? | objects | select(.msg == "request" or .msg == "slow request")' |
+    tail -n 1000 | jq -sc '
+      group_by(.route)[] | sort_by(.duration_ms) | {
+        route: .[0].route,
+        requests: length,
+        status_4xx: map(select(.status >= 400 and .status < 500)) | length,
+        status_5xx: map(select(.status >= 500)) | length,
+        aborted: map(select(.aborted)) | length,
+        p95_ms: .[(length * 0.95 | ceil) - 1].duration_ms,
+        max_db_queries: map(.db_queries) | max,
+        max_db_ms: map(.db_ms) | max,
+        slowest_request_id: .[-1].request_id
+      }'
+
+# Show warnings and errors. Pass a request_id or message_id to just trace.
 errors:
   @just logs | jq -cR 'fromjson? | select(.level == "WARN" or .level == "ERROR")'
 
@@ -68,6 +86,10 @@ build:
 fmt:
   gofmt -l -w .
 
+# Check the import rules in production code and tests without a database.
+architecture:
+  go test -count=1 -run '^TestArchitecture' ./internal/app
+
 # Run the analyzers, check the module files, and check the format.
 # - go fix -diff fails when a Go modernizer can update the code: run
 #   go fix ./... to apply the changes.
@@ -82,7 +104,7 @@ fmt:
 #   Remove the function.
 # - go mod tidy -diff fails when go.mod or go.sum needs a change: run
 #   go mod tidy. go mod verify checks the module cache against go.sum.
-lint:
+lint: architecture
   go vet ./...
   go fix -diff ./...
   {{tool}} staticcheck -checks all ./...
@@ -100,7 +122,7 @@ types:
 
 # Limit cognitive complexity to 10 in application code and test support.
 complexity:
-  {{tool}} gocognit -test=false -over 10 cmd internal migrations
+  {{tool}} gocognit -test=false -exact-recursion -over 10 cmd internal migrations
 
 # Run the tests against PostgreSQL. Always run them without the result cache.
 # The tests run in a random order, so a test cannot depend on another test.
@@ -114,10 +136,11 @@ test *flags:
 # so the values are real. See .agents/rules/observability.md.
 budget:
   #!/usr/bin/env bash
-  set -uo pipefail
+  set -euo pipefail
+  rm -f perf/report.md perf/results.json
   docker compose up -d --wait postgres-test
-  PERF_BUDGETS=1 go test -count=1 -run '^TestPerformanceBudgets$' ./internal/app
-  status=$?
+  status=0
+  PERF_BUDGETS=1 go test -count=1 -run '^TestPerformanceBudgets$' ./internal/app || status=$?
   if [ -f perf/report.md ]; then cat perf/report.md; fi
   exit $status
 

@@ -317,10 +317,15 @@ func TestMessageWithoutHandlerRetries(t *testing.T) {
 	pool := newPool(t)
 	exec(t, pool, "SELECT pgque.set_queue_config($1, 'max_retries', '0')", testQueue)
 	send(t, pool, "test.newer_release", nil)
-	w, c := newWorker(pool, io.Discard)
+	reg := metrics.New()
+	w := queue.NewWorker(pool, slog.New(slog.DiscardHandler), reg)
+	c := w.Consumer(testQueue, testConsumer)
 	c.Handle("test.known", time.Minute, noop)
 
 	runDue(t, w, 1)
+	if got := reg.Value("queue_messages_total", testQueue, "unknown", "dead"); got != 1 {
+		t.Errorf("unknown dead letters = %v, want 1", got)
+	}
 	want := `no handler for the message type "test.newer_release"`
 	if got := deadLetters(t, pool); len(got) != 1 || got[0] != want {
 		t.Errorf("dead letters = %q, want [%s]", got, want)
@@ -396,7 +401,7 @@ func TestLogsOmitThePayload(t *testing.T) {
 	if strings.Contains(logs.String(), "s3cret") {
 		t.Errorf("the logs contain the payload:\n%s", logs.String())
 	}
-	for _, want := range []string{`"message_id":` + strconv.FormatInt(id, 10), "message failed; it will retry"} {
+	for _, want := range []string{`"message_id":` + strconv.FormatInt(id, 10), "message failed; it will retry", `"db_ms":`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("the logs do not contain %s:\n%s", want, logs.String())
 		}

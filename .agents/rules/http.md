@@ -16,7 +16,7 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 
 ## Composition & Routes
 
-- `app.New(logger, cfg, pool, models)` builds the complete handler: repositories →
+- `app.New(logger, cfg, pool, models, reg)` builds the complete handler: repositories →
   services → feature routes → middleware. Tests construct the exact same
   handler as production. `cmd/api` adds only `http.Server` around it.
 - Each feature exposes `Routes(mux, logger, deps...)` in its `http.go` and
@@ -43,8 +43,9 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
   `MaxBytesHandler` → outer mux (`/livez`, `/readyz`, `/static/`) →
   `PageHeaders` → `CrossOriginProtection` → `LoadIdentity` → pages mux.
   `SecureHeaders` adds HSTS outside development. `web.RecordRoute` wraps
-  each mux, so the request record and the metrics get the route pattern
-  (observability.md).
+  the pages mux and each probe and static handler. The outer mux passes
+  pages to the middleware. Its catch-all must not hide an `unmatched`
+  request that the CSRF guard rejected.
 - `/livez`, `/readyz`, and `/static/` sit outside sessions and CSRF. None
   of them queries sessions. `/livez` does not use the database: an
   orchestrator restarts the process when liveness fails, and a restart does
@@ -62,8 +63,8 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 - `LogRequests` puts the request id in the response header and adds it to
   the request's log attributes with `logging.WithAttrs`. `LoadIdentity`
   adds `user_id` to the context passed to authenticated handlers. Log calls
-  with that context include both attributes. The outer access log has the
-  request id; it does not receive the inner user context.
+  with that context include both attributes. The request summary also gets
+  `user_id` from `logging.Stats` when the user has a session.
 
 ## Handlers
 

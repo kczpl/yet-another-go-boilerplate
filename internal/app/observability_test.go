@@ -42,6 +42,9 @@ func (s *logSink) records(t *testing.T) []map[string]any {
 		}
 		out = append(out, rec)
 	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("reading log records: %v", err)
+	}
 	s.buf.Reset()
 	return out
 }
@@ -118,6 +121,46 @@ func TestLogsFollowTheSchema(t *testing.T) {
 	}
 	if got := warnings(reg) - before; got != 0 {
 		t.Errorf("a normal flow wrote %v warnings or errors: %v", got, records)
+	}
+}
+
+// TestRequestRecordsNameTheRoute checks the route of the requests that no
+// feature handles. An agent must see the difference between an unknown
+// page and a request that a middleware stopped.
+func TestRequestRecordsNameTheRoute(t *testing.T) {
+	t.Parallel()
+	var logs logSink
+	reg := metrics.New()
+	c := newObservedClient(t, &logs, reg, app.Models{})
+
+	wantStatus(t, c.get("/static/style.css"), http.StatusOK)
+	wantStatus(t, c.get("/does-not-exist"), http.StatusNotFound)
+	req := newRequest(http.MethodPost, "/notes", url.Values{"text": {"x"}})
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	wantStatus(t, c.send(req), http.StatusForbidden)
+	records := logs.records(t)
+
+	tests := []struct {
+		path   string
+		status float64
+		route  string
+	}{
+		{"/static/style.css", 200, "GET /static/"},
+		{"/does-not-exist", 404, "/"},
+		{"/notes", 403, "unmatched"},
+	}
+	for _, tt := range tests {
+		rec := findRecord(records, "request", map[string]any{"path": tt.path, "status": tt.status})
+		if rec == nil {
+			t.Errorf("no request record for %s: %v", tt.path, records)
+			continue
+		}
+		if rec["route"] != tt.route {
+			t.Errorf("%s: route = %v, want %q", tt.path, rec["route"], tt.route)
+		}
+	}
+	if got := reg.Value("http_requests_total", "unmatched", "403"); got != 1 {
+		t.Errorf("http_requests_total{unmatched,403} = %v, want 1", got)
 	}
 }
 

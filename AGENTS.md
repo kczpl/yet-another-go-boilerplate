@@ -87,7 +87,7 @@ the details.
 | Add a rate limit | security.md "Rate Limits" | `internal/app/app.go` |
 | Write or fix tests | testing.md | `internal/app/client_test.go`, `internal/note/service_test.go` |
 | Touch sessions, passwords, headers, CSRF | security.md | `internal/auth/`, `internal/user/password.go` |
-| Debug an error or a slow request | observability.md "Debug a Problem" | `just errors`, `just trace <id>`, `just slow`, `just metrics` |
+| Debug an error or a slow request | observability.md "Debug a Problem" | `just activity`, `just errors`, `just trace <id>`, `just slow`, `just metrics` |
 | Add a log record or a metric | observability.md | `internal/platform/logging/`, `internal/platform/metrics/` |
 | A budget fails, or a feature adds a hot page | observability.md "Performance Budgets" | `perf/budgets.json`, `internal/app/budget_test.go` |
 | Design a new package or an exported API | `.agents/skills/go/SKILL.md` | the local rules win where they differ |
@@ -116,7 +116,7 @@ a skill file when the table above points to it.
 A task is done only when all these checks pass:
 
 1. `gofmt -l -w .`
-2. `just lint` — `go vet`, `go fix -diff`, staticcheck, errcheck,
+2. `just lint` — `just architecture`, `go vet`, `go fix -diff`, staticcheck, errcheck,
    exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
    and the gofmt check. Run `go fix ./...` to apply the modernizers.
    core.md "Development Checks" tells how to fix each finding.
@@ -230,10 +230,12 @@ just test -run TestNotes   # extra arguments go to go test
 just budget          # performance budgets; prints the report table
 just budget-accept   # accept the last budget run as the new baseline
 just ci              # lint + types + complexity + test + budget + vulncheck
+just activity        # Summarize the last 1000 requests by route.
 just errors          # WARN and ERROR records of the running app
 just trace <id>      # all records of one request_id or message_id
 just slow 250        # records that took 250 ms or more
 just metrics         # the metrics of the API (just metrics 6061: the worker)
+just architecture   # Check the imports without a database.
 just fmt / lint / types / complexity / build / migrate
 just makemigration create_toys_table
 just theme "#2563eb"                 # new accent color

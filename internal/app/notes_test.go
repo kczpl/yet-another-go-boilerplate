@@ -130,7 +130,13 @@ func TestNotesRejectBadCursor(t *testing.T) {
 	c := newClient(t)
 	c.register("bob@example.com", "Bob", "s3cret-pass")
 
-	for _, after := range []string{"garbage", "2026-01-01T00:00:00Z_not-a-uuid", "yesterday_0190a7e0-0000-7000-8000-000000000000"} {
+	for _, after := range []string{
+		"garbage", "2026-01-01T00:00:00Z_not-a-uuid", "yesterday_0190a7e0-0000-7000-8000-000000000000",
+		"2026-01-01T00:00:00Z_0190a7e0-0000-4000-8000-000000000000",
+		"2026-01-01T00:00:00Z_0190a7e0-0000-7000-0000-000000000000",
+		"2026-01-01T00:00:00Z_0190A7E0-0000-7000-8000-000000000000",
+		"2026-01-01T00:00:00Z_0190a7e0000070008000000000000000",
+	} {
 		rec := c.get("/notes?after=" + url.QueryEscape(after))
 		wantStatus(t, rec, http.StatusBadRequest)
 		wantContains(t, rec, "invalid page cursor")
