@@ -693,8 +693,8 @@ these points in mind:
 
 ### Operate the queue
 
-The worker has no metrics endpoint. Read the queue with the `sqlite3` CLI
-on the database file. The two read queries also work on a backup. The
+`queue_messages_total` in `just metrics` counts the results. Read the
+queue with the `sqlite3` CLI on the database file. The two read queries also work on a backup. The
 `UPDATE` must run on the live file: open the CLI as
 [The database](#the-database) shows.
 
