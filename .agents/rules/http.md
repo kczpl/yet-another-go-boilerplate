@@ -248,7 +248,8 @@ Progressive enhancement — every flow must work without JavaScript:
   names and argument counts before any configuration or database work.
   Subcommands: `migrate` applies migrations and exits; `adduser <email>
   <name>` creates an account with a generated password and prints it once
-  to stdout; `worker` runs the background jobs of `app.NewWorker` until a
+  to stdout; `resetpassword <email>` gives an account a new password and
+  ends its sessions; `worker` runs the background jobs of `app.NewWorker` until a
   signal stops it (see core.md "Background Jobs"). Every command applies
   the migrations first. An unknown subcommand is an error — never fall
   through to serving. Add a subcommand as one more case in

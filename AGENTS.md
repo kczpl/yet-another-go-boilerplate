@@ -192,6 +192,7 @@ just fmt / lint / types / complexity / build / migrate
 just makemigration create_toys_table
 just theme "#2563eb"                 # new accent color
 just adduser bob@example.com "Bob"   # prints a generated password once
+just resetpassword bob@example.com   # prints a new password, ends the sessions
 go doc github.com/jackc/pgx/v5.CollectRows      # the API of a symbol
 go doc -src github.com/jackc/pgx/v5.CollectRows # its source
 ```

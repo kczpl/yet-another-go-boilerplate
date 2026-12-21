@@ -23,7 +23,7 @@ a convention here, not there.
 
 ```
 cmd/api/            main + run() + serve(); subcommands migrate, adduser,
-                    worker; debug listener (/metrics, pprof, expvar);
+                    resetpassword, worker; debug listener (/metrics, pprof, expvar);
                     no business logic
 migrations/         embedded SQL, append-only; new files are timestamp-prefixed;
                     *_install_pgque.sql is vendored PgQue
@@ -524,8 +524,7 @@ This template optimizes for readability and agentic editing, not DRY:
   need no entry in a list.
 - A feature can use the provider interfaces. Only the app selects a
   provider. Keep driver imports in the repository and its test files.
-  The tests may import their own package and `internal/testdb`. The
-  `adduser` command in `cmd/api` uses `internal/user` directly.
+  The tests may import their own package and `internal/testdb`.
   A failure gives the file, line, and import. Fix the dependency there.
   Add a case to `TestArchitectureRules` for a new rule.
 

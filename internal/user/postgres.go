@@ -102,6 +102,24 @@ func (r *Repo) Update(ctx context.Context, id, email, name string) (User, error)
 	return u, nil
 }
 
+// UpdatePassword implements Repository.
+func (r *Repo) UpdatePassword(ctx context.Context, email, passwordHash string) (User, error) {
+	rows, _ := r.db.Query(ctx, `
+		UPDATE users
+		SET password_hash = @password_hash, updated_at = now()
+		WHERE lower(email) = lower(@email)
+		RETURNING `+userColumns,
+		pgx.NamedArgs{"email": email, "password_hash": passwordHash})
+	u, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[User])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("updating the password: %w", err)
+	}
+	return u, nil
+}
+
 func isUniqueViolation(err error) bool {
 	pgErr, ok := errors.AsType[*pgconn.PgError](err)
 	return ok && pgErr.Code == "23505"

@@ -63,7 +63,8 @@ just worker                                 # the background jobs (another termi
 just adduser bob@example.com "Bob"          # prints a generated password, once
 ```
 
-There is no register page: `just adduser` creates accounts. Log in at
+There is no register page: `just adduser` creates accounts, and
+`just resetpassword` replaces a lost password. Log in at
 <http://localhost:8080>. The `/me` dashboard has one card per example
 feature:
 
@@ -124,7 +125,7 @@ the code easy to read for a person and easy to change for a coding agent.
 ### Layout
 
 ```
-cmd/api/            main: config → pool → migrate → app.New → server; subcommands: migrate, adduser, worker
+cmd/api/            main: config → pool → migrate → app.New → server; subcommands: migrate, adduser, resetpassword, worker
 migrations/         embedded SQL migrations, applied on startup (append-only, timestamp-named);
                     one of them installs PgQue
 internal/
@@ -842,6 +843,7 @@ just worker                           # run the background jobs on the host
 just migrate                          # apply migrations (startup does this too)
 just makemigration create_toys_table  # new migration file (timestamp-named)
 just adduser bob@example.com "Bob"    # create an account, prints the password
+just resetpassword bob@example.com    # new password for a lost one, ends all sessions
 just theme "#2563eb"                  # new accent color in style.css and the favicon
 just vulncheck                        # govulncheck
 just budget / budget-accept           # performance budgets / accept the new baseline
@@ -900,8 +902,9 @@ instead of `AGENTS.md`.
 
 ## Before production
 
-The template deliberately has no public registration, password reset, or
-generic unit of work. Point the orchestrator at `/livez` (liveness, no
+The template deliberately has no public registration, no reset page, and
+no generic unit of work: `api adduser` and `api resetpassword` manage the
+accounts. Point the orchestrator at `/livez` (liveness, no
 database) and `/readyz` (readiness, a database ping). Run the worker as a
 separate deployment (`api worker`) with a stop grace period of at least
 15 s, and set the alerts from [Operate the queue](#operate-the-queue).

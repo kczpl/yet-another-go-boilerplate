@@ -6,8 +6,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +25,6 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
-	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 	"github.com/kczpl/yet-another-go-boilerplate/migrations"
 )
 
@@ -172,7 +169,14 @@ func parseCommand(args []string) (string, command, error) {
 		}
 		email, name := args[2], args[3]
 		return "adduser", func(ctx context.Context, e env) error {
-			return addUser(ctx, e.pool, email, name, e.stdout)
+			return app.AddUser(ctx, e.pool, email, name, e.stdout)
+		}, nil
+	case "resetpassword":
+		if len(args) != 3 {
+			return "", nil, errors.New("usage: api resetpassword <email>")
+		}
+		return "resetpassword", func(ctx context.Context, e env) error {
+			return app.ResetPassword(ctx, e.pool, args[2], e.stdout)
 		}, nil
 	case "worker":
 		if len(args) != 2 {
@@ -183,7 +187,7 @@ func parseCommand(args []string) (string, command, error) {
 			return app.NewWorker(e.logger, e.cfg, e.pool, e.reg).Run(ctx)
 		}, nil
 	default:
-		return "", nil, fmt.Errorf("unknown command %q (expected migrate, adduser, or worker)", args[1])
+		return "", nil, fmt.Errorf("unknown command %q (expected migrate, adduser, resetpassword, or worker)", args[1])
 	}
 }
 
@@ -198,27 +202,4 @@ func serve(ctx context.Context, e env) error {
 		return fmt.Errorf("listening: %w", err)
 	}
 	return web.Serve(ctx, ln, app.New(e.logger, e.cfg, e.pool, models, e.reg), e.logger)
-}
-
-// addUser creates an account and prints a random temporary password once.
-// There is no register page — this command is the way to create accounts.
-// It never accepts a password argument: argv leaks into the shell history
-// and the process list.
-func addUser(ctx context.Context, pool *pgxpool.Pool, email, name string, stdout io.Writer) error {
-	// 18 random bytes encode to 24 base64url characters.
-	raw := make([]byte, 18)
-	rand.Read(raw) // crypto/rand.Read never returns an error (Go 1.24+).
-	password := base64.RawURLEncoding.EncodeToString(raw)
-
-	users := user.NewService(user.NewRepo(pool))
-	u, err := users.Register(ctx, email, name, password)
-	if err != nil {
-		return fmt.Errorf("creating user: %w", err)
-	}
-
-	fmt.Fprintln(stdout, "user created")
-	fmt.Fprintf(stdout, "  id:    %s\n", u.ID)
-	fmt.Fprintf(stdout, "  email: %s\n", u.Email)
-	fmt.Fprintf(stdout, "  temporary password (shown once): %s\n", password)
-	return nil
 }

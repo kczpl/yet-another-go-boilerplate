@@ -60,7 +60,10 @@ purpose.
 - There is no register page. `user.Service.Register` is the only way to
   create an account; the sanctioned callers are `cmd/api adduser` and
   code you control. Never expose Register as an open endpoint.
-- `adduser` generates the password with `crypto/rand` and prints it once
+- There is no reset page. `cmd/api resetpassword <email>` sets a new
+  password and ends all sessions of the user (`internal/app/accounts.go`).
+  A new way to change a password must also call `auth.Service.EndAll`.
+- Both commands generate the password with `crypto/rand` and print it once
   to stdout. Never log a password; never accept one as a CLI argument
   (shell history).
 

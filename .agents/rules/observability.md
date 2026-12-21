@@ -45,7 +45,7 @@ Each record has these keys:
 | Key | Value |
 |---|---|
 | `time`, `level`, `msg` | from slog; `level` is `DEBUG`, `INFO`, `WARN`, or `ERROR` |
-| `service` | `api`, `worker`, `migrate`, or `adduser` |
+| `service` | `api`, or the name of the command, for example `migrate` |
 | `version` | the VCS revision of the binary, or `devel`. A Docker build has no `.git`, so it takes the build argument `VERSION` |
 | `env` | `development`, `staging`, or `production` |
 

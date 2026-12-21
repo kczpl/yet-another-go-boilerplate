@@ -15,6 +15,8 @@ type Repository interface {
 	// Get returns the unexpired session for tokenHash, or ErrNoSession.
 	Get(ctx context.Context, tokenHash string) (Session, error)
 	Delete(ctx context.Context, tokenHash string) error
+	// DeleteByUser removes all sessions of userID.
+	DeleteByUser(ctx context.Context, userID string) error
 	// DeleteExpired removes at most limit expired sessions and returns
 	// the number of removed sessions.
 	DeleteExpired(ctx context.Context, limit int) (int, error)

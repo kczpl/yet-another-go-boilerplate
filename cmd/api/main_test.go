@@ -13,62 +13,58 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
-	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 )
 
-// passwordPattern matches the printed temporary password: 18 random bytes
-// encode to 24 base64url characters.
-var passwordPattern = regexp.MustCompile(`temporary password \(shown once\): ([A-Za-z0-9_-]{24})`)
+// passwordPattern matches the printed password (rand.Text).
+var passwordPattern = regexp.MustCompile(`password \(shown once\): ([A-Z2-7]{26})\n`)
 
 // testEnv builds a getenv that points run at the database of this test and
 // keeps every other setting on its default. An unset ENVIRONMENT means
 // production.
-func testEnv(t *testing.T) (func(string) string, *pgxpool.Pool) {
+func testEnv(t *testing.T) func(string) string {
 	t.Helper()
-	pool := testdb.New(t)
-	url := pool.Config().ConnString()
-	getenv := func(key string) string {
+	url := testdb.New(t).Config().ConnString()
+	return func(key string) string {
 		if key == "DATABASE_URL" {
 			return url
 		}
 		return ""
 	}
-	return getenv, pool
 }
 
-func TestRunAddUser(t *testing.T) {
+func TestRunAccountCommandsPrintAPassword(t *testing.T) {
 	t.Parallel()
-	getenv, pool := testEnv(t)
+	getenv := testEnv(t)
 
-	var out strings.Builder
-	err := run(t.Context(), []string{"api", "adduser", "ada@example.com", "Ada Lovelace"}, getenv, &out)
-	if err != nil {
-		t.Fatalf("run adduser: %v", err)
+	var passwords []string
+	for _, args := range [][]string{
+		{"api", "adduser", "ada@example.com", "Ada Lovelace"},
+		{"api", "resetpassword", "ada@example.com"},
+	} {
+		var out strings.Builder
+		if err := run(t.Context(), args, getenv, &out); err != nil {
+			t.Fatalf("run %v: %v", args, err)
+		}
+		match := passwordPattern.FindStringSubmatch(out.String())
+		if match == nil {
+			t.Fatalf("run %v printed no password:\n%s", args, out.String())
+		}
+		passwords = append(passwords, match[1])
+	}
+	if passwords[0] == passwords[1] {
+		t.Error("the reset printed the old password")
 	}
 
-	match := passwordPattern.FindStringSubmatch(out.String())
-	if match == nil {
-		t.Fatalf("no temporary password in output:\n%s", out.String())
-	}
-
-	// The printed password must open the account through the real login
-	// logic.
-	users := user.NewService(user.NewRepo(pool))
-	u, err := users.Authenticate(t.Context(), "ada@example.com", match[1])
-	if err != nil {
-		t.Fatalf("authenticating with the printed password: %v", err)
-	}
-	if u.Name != "Ada Lovelace" {
-		t.Fatalf("name = %q, want %q", u.Name, "Ada Lovelace")
+	err := run(t.Context(), []string{"api", "resetpassword", "nobody@example.com"}, getenv, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "user not found") {
+		t.Errorf("reset of an unknown account = %v, want user not found", err)
 	}
 }
 
 func TestRunRejectsBadArgs(t *testing.T) {
 	t.Parallel()
-	getenv, _ := testEnv(t)
+	getenv := testEnv(t)
 
 	tests := []struct {
 		name string
@@ -92,7 +88,7 @@ func TestRunRejectsBadArgs(t *testing.T) {
 func TestBadArgsDoNotReadConfigOrTouchDatabase(t *testing.T) {
 	t.Parallel()
 	getenv := func(string) string { t.Fatal("bad command read configuration"); return "" }
-	for _, args := range [][]string{{"api", "unknown"}, {"api", "migrate", "extra"}, {"api", "adduser"}, {"api", "worker", "extra"}} {
+	for _, args := range [][]string{{"api", "unknown"}, {"api", "migrate", "extra"}, {"api", "adduser"}, {"api", "resetpassword"}, {"api", "worker", "extra"}} {
 		if err := run(t.Context(), args, getenv, io.Discard); err == nil {
 			t.Fatalf("accepted arguments %v", args)
 		}
@@ -121,7 +117,7 @@ func (w *signalWriter) Write(p []byte) (int, error) {
 
 func TestRunWorkerStopsWithTheContext(t *testing.T) {
 	t.Parallel()
-	getenv, _ := testEnv(t)
+	getenv := testEnv(t)
 	out := &signalWriter{want: "worker started", seen: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -146,7 +142,7 @@ func TestRunLogsAStartupFailureOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = l.Close() }()
-	base, _ := testEnv(t)
+	base := testEnv(t)
 	file := filepath.Join(t.TempDir(), "api.jsonl")
 	getenv := func(key string) string {
 		switch key {

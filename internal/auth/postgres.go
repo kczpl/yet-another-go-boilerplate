@@ -91,6 +91,12 @@ func (r *Repo) Delete(ctx context.Context, tokenHash string) error {
 	return nil
 }
 
+// DeleteByUser implements Repository.
+func (r *Repo) DeleteByUser(ctx context.Context, userID string) error {
+	_, err := r.db.Exec(ctx, "DELETE FROM sessions WHERE user_id = @user_id", pgx.NamedArgs{"user_id": userID})
+	return err
+}
+
 // DeleteExpired implements Repository.
 func (r *Repo) DeleteExpired(ctx context.Context, limit int) (int, error) {
 	tag, err := r.db.Exec(ctx, `

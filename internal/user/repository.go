@@ -14,4 +14,7 @@ type Repository interface {
 	GetByEmail(ctx context.Context, email string) (User, error)
 	// Update returns ErrNotFound or ErrEmailTaken.
 	Update(ctx context.Context, id, email, name string) (User, error)
+	// UpdatePassword ignores the case of the email. It returns ErrNotFound
+	// for unknown emails.
+	UpdatePassword(ctx context.Context, email, passwordHash string) (User, error)
 }

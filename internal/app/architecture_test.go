@@ -90,9 +90,6 @@ func importViolation(module, file, dep string) string {
 		return ""
 	case strings.HasPrefix(pkg, "cmd/") && (local == "internal/app" || local == "migrations"):
 		return ""
-	case pkg == "cmd/api" && local == "internal/user":
-		// The adduser command creates the account.
-		return ""
 	case pkg == "internal/testdb" && local == "migrations":
 		return ""
 	case isFeature(pkg) && !test && strings.HasPrefix(name, "service") && (local == "internal/platform/database" || local == "internal/platform/web"):
