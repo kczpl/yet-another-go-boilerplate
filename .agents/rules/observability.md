@@ -224,7 +224,8 @@ handler against a real SQLite file without the race detector. It seeds
 holds the accepted values. The run writes `perf/results.json` and
 `perf/report.md` (both gitignored). The report is a table with the
 baseline, the new value, the impact, the ceiling, and a mark:
-✅ within the ceiling, ⚠️ above the baseline by more than the tolerance,
+✅ within the ceiling, ⚠️ above the baseline by more than the tolerance
+(not for a latency, which depends on the machine),
 ❌ above the ceiling. A ❌ fails the run, and so does a value without a
 budget or a budget without a value.
 

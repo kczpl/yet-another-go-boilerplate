@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"errors"
+	"path/filepath"
 	"strings"
 )
 
@@ -32,6 +33,10 @@ func (c Config) Validate() error {
 	// a file: each connection of the pool then gets its own database.
 	if p := c.DatabasePath; strings.Contains(p, "?") || p == ":memory:" || strings.HasPrefix(p, "file:") {
 		errs = append(errs, errors.New(`DATABASE_PATH must be a plain file name without "?"`))
+	}
+	// The process empties LOG_FILE at each start.
+	if c.LogFile != "" && filepath.Clean(c.LogFile) == filepath.Clean(c.DatabasePath) {
+		errs = append(errs, errors.New("LOG_FILE and DATABASE_PATH must be different files"))
 	}
 	return errors.Join(errs...)
 }

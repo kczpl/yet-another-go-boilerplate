@@ -2,7 +2,7 @@
 # Compose defaults to production, so this local recipe uses development
 # when .env and the shell do not set ENVIRONMENT.
 compose:
-  ENVIRONMENT="${ENVIRONMENT:-development}" docker compose up --build api
+  VERSION="$(git rev-parse --short=12 HEAD 2>/dev/null || true)" ENVIRONMENT="${ENVIRONMENT:-development}" docker compose up --build api
 
 # Run the app on the host: the HTTP server and the background worker in
 # one process. The SQLite file is data/app.db. The host recipes use

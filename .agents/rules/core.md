@@ -26,7 +26,7 @@ cmd/api/            main + run() + serve(); serve also runs the worker;
                     subcommands migrate, adduser, backup; debug listener
                     (/metrics, pprof, expvar); no business logic
 migrations/         embedded SQL, append-only; new files are timestamp-prefixed
-internal/platform/  shared infrastructure: config, database, logging,
+internal/platform/  shared infrastructure: config, database, debug, logging,
                     metrics, web, queue, llm, systemone; one subpackage per provider API
                     (llm/anthropic, llm/chatcompletions, systemone/typesafe)
 internal/app/       composition — the only place that wires features:

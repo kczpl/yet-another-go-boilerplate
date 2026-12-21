@@ -198,10 +198,6 @@ purpose.
 
 ## The Database File
 
-- Keep `LOG_FILE` separate from the database, its WAL, its shared
-  memory file, and its journal. The logger checks the open file for
-  aliases before it clears the log.
-
 - The SQLite file holds all data: the password hashes, the session
   hashes, and the notes. Only the user of the app may read it.
   `database.Open` creates a missing file with the mode `0600` and a

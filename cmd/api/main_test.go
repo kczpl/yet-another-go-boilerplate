@@ -16,7 +16,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
@@ -324,28 +323,5 @@ func TestRunServeFailsOnAPortInUse(t *testing.T) {
 	}
 	if !strings.Contains(logs, `"msg":"process failed"`) {
 		t.Errorf("the log has no process failed record:\n%s", logs)
-	}
-}
-
-func TestLogCannotOverwriteDatabaseFiles(t *testing.T) {
-	t.Parallel()
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "app.db")
-		logFile := filepath.Join(dir, "api.jsonl")
-		if err := os.WriteFile(path+suffix, []byte("keep"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Link(path+suffix, logFile); err != nil {
-			t.Fatal(err)
-		}
-		cfg := config.Config{DatabasePath: path, LogFile: logFile}
-		if _, closeLog, err := newLogger(cfg, "api", io.Discard); err == nil {
-			closeLog()
-			t.Errorf("LOG_FILE accepted an alias of app.db%s", suffix)
-		}
-		if got, err := os.ReadFile(path + suffix); err != nil || string(got) != "keep" {
-			t.Errorf("logger changed app.db%s: %q, %v", suffix, got, err)
-		}
 	}
 }

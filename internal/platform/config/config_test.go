@@ -62,6 +62,15 @@ func TestValidateRejectsASpecialDatabasePath(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsTheDatabaseAsLogFile(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Load(devEnv(map[string]string{"DATABASE_PATH": "data/app.db", "LOG_FILE": "./data/app.db"}))
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "LOG_FILE") {
+		t.Errorf("Validate = %v, want a LOG_FILE error", err)
+	}
+}
+
 func productionEnv() map[string]string {
 	return map[string]string{
 		"ENVIRONMENT":   "production",

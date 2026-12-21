@@ -1,12 +1,11 @@
 {
-  "about": "The performance budgets of the app. TestPerformanceBudgets (just budget) measures each value. A value above its ceiling fails the run. A value more than the tolerance (default 0.25) above perf/baseline.json gets a warning. Change a ceiling only on purpose, in the same commit as the change that needs it, and say why in the commit message. See .agents/rules/observability.md.",
+  "about": "The performance budgets of the app. TestPerformanceBudgets (just budget) measures each value. A value above its ceiling fails the run. A value more than the tolerance (default 0.25) above perf/baseline.json gets a warning. A latency gets no warning, because it depends on the machine. Change a ceiling only on purpose, in the same commit as the change that needs it, and say why in the commit message. See .agents/rules/observability.md.",
   "budgets": [
     {
       "id": "dashboard.p95_ms",
       "title": "GET /me: p95 latency",
       "unit": "ms",
-      "ceiling": 2,
-      "tolerance": 2
+      "ceiling": 2
     },
     {
       "id": "dashboard.db_queries",
@@ -26,8 +25,7 @@
       "id": "notes_first_page.p95_ms",
       "title": "GET /notes, 10,000 notes: p95 latency",
       "unit": "ms",
-      "ceiling": 2,
-      "tolerance": 2
+      "ceiling": 2
     },
     {
       "id": "notes_first_page.db_queries",
@@ -47,8 +45,7 @@
       "id": "notes_deep_page.p95_ms",
       "title": "GET /notes, page at row 9,000: p95 latency",
       "unit": "ms",
-      "ceiling": 2,
-      "tolerance": 2
+      "ceiling": 2
     },
     {
       "id": "notes_deep_page.db_queries",
@@ -68,8 +65,7 @@
       "id": "note_create.p95_ms",
       "title": "POST /notes (htmx): p95 latency",
       "unit": "ms",
-      "ceiling": 2,
-      "tolerance": 2
+      "ceiling": 2
     },
     {
       "id": "note_create.db_queries",
@@ -89,8 +85,7 @@
       "id": "db.request_ms_max",
       "title": "Slowest database time of one request",
       "unit": "ms",
-      "ceiling": 5,
-      "tolerance": 5
+      "ceiling": 5
     },
     {
       "id": "db.slow_queries",

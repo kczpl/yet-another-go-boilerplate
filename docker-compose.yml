@@ -3,7 +3,11 @@ services:
   # process. The SQLite file lives in the app_data volume. Run one replica
   # only: SQLite is one file on one host.
   api:
-    build: .
+    build:
+      context: .
+      args:
+        # The revision in the logs. `just compose` sets it.
+        VERSION: ${VERSION:-}
     # The port is open only on the host, for a TLS proxy on the same host.
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"

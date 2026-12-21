@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -11,15 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
-	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/app"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/config"
@@ -27,9 +26,17 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/debug"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 	"github.com/kczpl/yet-another-go-boilerplate/migrations"
 )
+
+// version is the VCS revision of a Docker build. The build context has no
+// .git directory, so the Dockerfile sets it with -ldflags "-X main.version".
+// Other builds leave it empty: the binary then has the revision.
+var version string
+
+func buildVersion() string { return cmp.Or(version, logging.Version()) }
 
 func main() {
 	ctx := context.Background()
@@ -63,6 +70,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// After the first signal, a second one ends the process at once.
+	context.AfterFunc(ctx, stop)
 
 	cfg := config.Load(getenv)
 	if err := cfg.Validate(); err != nil {
@@ -86,7 +95,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 // nil.
 func start(ctx context.Context, cfg config.Config, name string, cmd *command, logger *slog.Logger, stdout io.Writer) error {
 	reg := metrics.New()
-	reg.Gauge("build_info", "The version of the binary. The value is always 1.", "service", "version").Set(1, name, logging.Version())
+	reg.Gauge("build_info", "The version of the binary. The value is always 1.", "service", "version").Set(1, name, buildVersion())
 	logger = metrics.CountLogs(logger, reg)
 
 	// The server applies the migrations too.
@@ -117,42 +126,16 @@ func newLogger(cfg config.Config, service string, stdout io.Writer) (*slog.Logge
 		if err := os.MkdirAll(filepath.Dir(cfg.LogFile), 0o750); err != nil {
 			return nil, nil, fmt.Errorf("creating the log directory: %w", err)
 		}
-		f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY, 0o600)
+		f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			return nil, nil, fmt.Errorf("opening LOG_FILE: %w", err)
-		}
-		if err := resetLog(f, cfg.DatabasePath); err != nil {
-			_ = f.Close()
-			return nil, nil, fmt.Errorf("resetting LOG_FILE: %w", err)
 		}
 		copies = append(copies, f)
 		closeLog = func() { _ = f.Close() }
 	}
 	logger := logging.New(stdout, cfg.LogLevel, format, copies...).With(
-		"service", service, "version", logging.Version(), "env", cfg.Env)
+		"service", service, "version", buildVersion(), "env", cfg.Env)
 	return logger, closeLog, nil
-}
-
-// resetLog checks the open file before it removes the previous records.
-// A link can give a database file a second name.
-func resetLog(f *os.File, databasePath string) error {
-	logInfo, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		info, err := os.Stat(databasePath + suffix)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if os.SameFile(info, logInfo) {
-			return errors.New("LOG_FILE must be separate from the SQLite files")
-		}
-	}
-	return f.Truncate(0)
 }
 
 // openDatabase opens the database at path. When migrate is true, it also
@@ -226,20 +209,8 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, db *sql.
 	if err != nil {
 		return err
 	}
-	// NewWorker panics on a bad registration. It must do that before the
-	// server starts.
+	handler := app.New(logger, cfg, db, models, reg)
 	worker := app.NewWorker(logger, cfg, db, reg)
-	srv := &http.Server{
-		Addr:              cfg.Addr(),
-		Handler:           app.New(logger, cfg, db, models, reg),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-	defer srv.Close()
-
-	errCh := make(chan error, 1)
 	if cfg.DebugAddr != "" {
 		debugSrv, err := debug.StartServer(cfg.DebugAddr, debug.Handler(reg), logger)
 		if err != nil {
@@ -248,42 +219,21 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, db *sql.
 		defer debugSrv.Close()
 		logger.Info("debug server started", "addr", cfg.DebugAddr)
 	}
-	// Listen before the log record and the worker: a port in use stops the
-	// startup, and the log does not report a server that never started.
-	ln, err := net.Listen("tcp", srv.Addr)
+	// Listen before the worker starts: a port in use stops the startup.
+	ln, err := net.Listen("tcp", cfg.Addr())
 	if err != nil {
 		return fmt.Errorf("listening: %w", err)
 	}
-	go func() { errCh <- srv.Serve(ln) }()
-	logger.Info("server started", "addr", srv.Addr)
 
 	// The worker runs the background jobs in this process. It stops with
 	// ctx and gives a running handler 10 seconds. It must stop before run
 	// closes the database.
-	workerCtx, stopWorker := context.WithCancel(ctx)
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		worker.Run(workerCtx)
-	}()
-	defer func() {
-		stopWorker()
-		<-workerDone
-	}()
-
-	select {
-	case err := <-errCh:
-		return fmt.Errorf("listening and serving: %w", err)
-	case <-ctx.Done():
-		// The signal context is already canceled. Shutdown needs its own deadline.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("shutting down: %w", err)
-		}
-		logger.Info("server stopped")
-		return nil
-	}
+	ctx, stopWorker := context.WithCancel(ctx)
+	var worked sync.WaitGroup
+	worked.Go(func() { worker.Run(ctx) })
+	defer worked.Wait()
+	defer stopWorker()
+	return web.Serve(ctx, ln, handler, logger)
 }
 
 // addUser creates an account and prints a random temporary password once.

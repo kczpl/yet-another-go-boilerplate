@@ -235,7 +235,9 @@ func checkBudgets(t *testing.T, results map[string]float64) {
 		case value > b.Ceiling:
 			mark = "❌"
 			failures = append(failures, fmt.Sprintf("%s: %s is above the ceiling %s", b.ID, format(value, b.Unit), format(b.Ceiling, b.Unit)))
-		case hasBase && value > base*(1+tolerance) && value > base:
+		// A latency depends on the machine and its load. The baseline comes
+		// from another run, so only the ceiling counts.
+		case b.Unit != "ms" && hasBase && value > base*(1+tolerance):
 			mark = "⚠️"
 		}
 		fmt.Fprintf(&report, "| %s | %s | %s | %s | %s | %s |\n",

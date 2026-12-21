@@ -130,28 +130,19 @@ a skill file when the table above points to it.
 
 ## Verify Before You Finish
 
-A task is done only when all these checks pass:
+A task is done only when `just fmt` and `just ci` pass. `just ci` runs
+`lint`, `types`, `complexity`, `build`, `test`, `budget`, and
+`vulncheck`. Run one of them alone while you work. core.md "Development
+Checks" tells how to fix each finding.
 
-1. `gofmt -l -w .`
-2. `just lint` — `just architecture`, `go vet`, `go fix -diff`, staticcheck, errcheck,
-   exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
-   and the gofmt check. Run `go fix ./...` to apply the modernizers.
-   core.md "Development Checks" tells how to fix each finding.
-3. `just types` — compiles the code and the tests without running them.
-4. `just complexity` — cognitive complexity must be 10 or less.
-5. `just test` — each test gets its own SQLite file, so the tests need
-   no Docker. The tests run in a random order;
-   `just test -shuffle=<seed>` repeats a failed order.
-6. `just budget` — the performance budgets. Each value must stay below
-   its ceiling in `perf/budgets.json`. Put the report in the pull request
-   when a value changes.
+`just test` needs no Docker: each test gets its own SQLite file. The tests run
+in a random order; `just test -shuffle=<seed>` repeats a failed order. Put
+the budget report in the pull request when a value changes.
 
-`just ci` also builds the production binary and runs govulncheck. When a template, `style.css`, or an
-htmx flow changes, also check the page in a browser, in the light and the
-dark theme: httptest cannot see a CSP
-violation or a broken swap. When a check cannot run (for example, a tool
-is not available), report that. Never report a check that did not run as
-passed.
+When a template, `style.css`, or an htmx flow changes, also check the page
+in a browser, in the light and the dark theme: httptest cannot see a CSP
+violation or a broken swap. When a check cannot run, report that. Never
+report a check that did not run as passed.
 
 ## Comments
 
@@ -180,61 +171,8 @@ Request flow: `internal/app` (middleware + mux) → `internal/<feature>/http.go`
 Job flow: `cmd/api` (`serve`) → `app.NewWorker` → `internal/<feature>/jobs.go`
 → `service.go` → `repository.go` ← `sqlite.go`
 
-Job life cycle: one row in `queue_messages`. Only `internal/platform/queue`
-reads and writes `queue_messages` and `queue_schedules`.
-
-- `queue.Send` (in the transaction of the write) or a schedule slot adds
-  a row. A feature needs no migration for its jobs.
-- The worker runs in the server process. Each second it sends the due
-  schedule slots and claims the due messages one at a time, in `run_at`
-  order. A claim is one statement: it moves `run_at` to the end of a
-  lease (the longest handler timeout + 1 minute) and counts the run.
-- Done: the row is deleted. Failure: a retry after a backoff (15 s,
-  doubled, up to 1 h, plus jitter). After 10 retries (about 3 h), or for
-  `queue.Permanent`, the row becomes a dead letter (`dead_at`,
-  `last_error`).
-- A crash leaves the claimed row; it is due again when the lease ends.
-  After 11 runs that did not finish, the worker makes it a dead letter
-  without a handler run.
-- SIGTERM gives a running handler 10 s. A stopped message returns to the
-  queue at once, without the cost of a retry.
-- The maintenance (each minute) deletes dead letters after 7 days.
-- A handler that ignores ctx blocks the worker until the process exits.
-  A type without a handler retries and then becomes a dead letter.
-- The rules: core.md "Background Jobs" and database.md "Background Jobs".
-  Monitoring queries: README "Operate the queue".
-
-```
-cmd/api/          main, run(), serve() (HTTP server + worker), subcommands
-                  (migrate, adduser, backup), debug listener (/metrics,
-                  pprof, expvar)
-migrations/       embedded SQL, append-only
-perf/             budgets.json (ceilings), baseline.json (accepted values)
-internal/
-  platform/       shared infrastructure; imports no feature
-    config/       Config, Load(getenv), Validate
-    debug/        private listener for metrics, pprof and expvar
-    database/     Open (SQLite settings), WithTx, the time text, Backup,
-                  migrator
-    logging/      slog, the log schema, context-carried attributes, work stats
-    metrics/      counters, gauges, histograms; the Prometheus text format
-    queue/        jobs on a SQLite table: Send, Worker (Handle, Schedule,
-                  Run, RunDue), retries, dead letters
-    llm/          text models: Provider, Router, Fake; anthropic/ (Claude,
-                  Bedrock), chatcompletions/ (Mistral, xAI, local servers);
-                  both on net/http
-    systemone/    System One models: Provider, Router, Fake; typesafe/
-    web/          templates, errors, middleware, rate limiter, SSE, assets
-                  (style.css, the Inter fonts, htmx)
-  app/            the only wiring point: newHandler (routes), NewWorker (jobs);
-                  models.go: model providers
-  auth/           sessions; knows users only as ids; jobs.go: hourly cleanup
-  user/           login + the /me dashboard
-  note/           list with keyset pages — copy it for a new feature
-  chat/           LLM example: streams the answer over SSE (no storage)
-  triage/         System One example: routes a message (no storage)
-  testdb/         a private, migrated SQLite file per test
-```
+core.md has the details: "Package Layout" and "Background Jobs". README
+"Operate the queue" has the monitoring queries.
 
 ## Commands
 

@@ -1013,7 +1013,7 @@ On the server, in the project directory:
 docker compose run --rm -T -v /srv/app-backups:/backups api backup "/backups/app-pre-deploy-$(date +%F-%H%M).db"
 docker image tag <project>-api <project>-api:previous
 git pull
-docker compose up -d --build
+VERSION="$(git rev-parse --short=12 HEAD)" docker compose up -d --build   # VERSION goes to the logs
 docker compose logs -f api
 ```
 
