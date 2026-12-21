@@ -162,12 +162,16 @@ func TestStreamStopsWhenOnTextFails(t *testing.T) {
 	server := newServer(t, answer("end_turn"), nil)
 	stop := errors.New("client left")
 	calls := 0
-	_, err := anthropic.New(server.URL, testKey).Stream(t.Context(), request(), func(string) error {
+	resp, err := anthropic.New(server.URL, testKey).Stream(t.Context(), request(), func(string) error {
 		calls++
 		return stop
 	})
 	if !errors.Is(err, stop) || calls != 1 {
 		t.Fatalf("err = %v after %d calls, want the onText error after 1 call", err, calls)
+	}
+	// The provider bills the input of a call that stops early.
+	if resp.Usage.InputTokens != 12 {
+		t.Errorf("usage = %+v, want the 12 input tokens of message_start", resp.Usage)
 	}
 }
 

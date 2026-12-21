@@ -156,11 +156,11 @@ func readStream(r io.Reader, onText func(string) error) (llm.Response, error) {
 			break
 		}
 		if err := s.add([]byte(data), onText); err != nil {
-			return llm.Response{}, err
+			return llm.Response{Usage: s.usage}, err
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return llm.Response{}, fmt.Errorf("chatcompletions: reading the stream: %w", err)
+		return llm.Response{Usage: s.usage}, fmt.Errorf("chatcompletions: reading the stream: %w", err)
 	}
 	return s.response()
 }
@@ -206,7 +206,7 @@ func (s *stream) add(data []byte, onText func(string) error) error {
 func (s *stream) response() (llm.Response, error) {
 	stop, err := stopReason(s.finish)
 	if err != nil {
-		return llm.Response{}, err
+		return llm.Response{Usage: s.usage}, err
 	}
 	return llm.Response{Text: s.text.String(), StopReason: stop, Usage: s.usage}, nil
 }

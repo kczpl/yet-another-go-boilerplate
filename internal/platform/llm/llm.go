@@ -76,7 +76,9 @@ type Provider interface {
 	// Stream sends req and calls onText with each part of the answer, in
 	// order. It returns the complete answer when the model stops. When
 	// onText returns an error, Stream stops the call and returns that
-	// error. Stream also stops when ctx ends.
+	// error. Stream also stops when ctx ends. The provider bills a call
+	// that stops early, so the Response of an error has the Usage that the
+	// provider reported before the error.
 	Stream(ctx context.Context, req Request, onText func(text string) error) (Response, error)
 }
 
