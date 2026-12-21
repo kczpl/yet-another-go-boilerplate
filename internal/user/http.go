@@ -83,9 +83,9 @@ func handleLogin(svc *Service, sessions *auth.Service) web.HandlerE {
 		if err := r.ParseForm(); err != nil {
 			return web.BadRequest("invalid form data")
 		}
-		email := r.FormValue("email")
+		email := r.PostFormValue("email")
 
-		u, err := svc.Authenticate(r.Context(), email, r.FormValue("password"))
+		u, err := svc.Authenticate(r.Context(), email, r.PostFormValue("password"))
 		if errors.Is(err, ErrInvalidCredentials) {
 			return web.RenderPage(w, http.StatusUnauthorized, loginTmpl, loginData{
 				Title: "Log in",
@@ -130,8 +130,8 @@ func handleMeUpdate(svc *Service) web.HandlerE {
 		}
 		identity, _ := auth.IdentityFromContext(r.Context())
 		form := profileForm{
-			Email: r.FormValue("email"),
-			Name:  r.FormValue("name"),
+			Email: r.PostFormValue("email"),
+			Name:  r.PostFormValue("name"),
 		}
 
 		u, err := svc.UpdateProfile(r.Context(), identity.UserID, form.Email, form.Name)

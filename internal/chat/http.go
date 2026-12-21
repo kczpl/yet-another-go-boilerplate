@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/auth"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/llm"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 )
 
@@ -61,10 +62,10 @@ func handleAsk(svc *Service) web.HandlerE {
 }
 
 // streamAnswer sends the answer as events. "delta" carries a part of the
-// answer. "done" ends the answer and carries the stop reason. "error"
-// ends the answer and carries a message that is safe to show. After the
-// stream starts, the status is already 200, so every error must become an
-// "error" event.
+// answer. "done" ends a complete answer and carries the stop reason.
+// "error" ends the answer and carries a message that is safe to show.
+// After the stream starts, the status is already 200, so every error must
+// become an "error" event.
 func streamAnswer(w http.ResponseWriter, r *http.Request, svc *Service, question string) error {
 	stream, err := web.NewEventStream(w)
 	if err != nil {
@@ -81,7 +82,24 @@ func streamAnswer(w http.ResponseWriter, r *http.Request, svc *Service, question
 		_ = stream.Send("error", "the answer failed, try again")
 		return err
 	}
+	if notice := stopNotice(resp.StopReason); notice != "" {
+		return stream.Send("error", notice)
+	}
 	return stream.Send("done", string(resp.StopReason))
+}
+
+// stopNotice returns the message for an answer that is not complete, and
+// "" for a complete answer. A refusal can have no text at all, so the user
+// must see why the answer is empty.
+func stopNotice(reason llm.StopReason) string {
+	switch reason {
+	case llm.StopMaxTokens:
+		return "the answer reached the length limit, so it is not complete"
+	case llm.StopRefusal:
+		return "the model declined to answer"
+	case llm.StopEnd:
+	}
+	return ""
 }
 
 // renderAnswer waits for the complete answer and renders the full page.
@@ -108,6 +126,7 @@ func renderAnswer(w http.ResponseWriter, r *http.Request, svc *Service, question
 		return err
 	}
 	data.Answer = resp.Text
+	data.Error = stopNotice(resp.StopReason)
 	return renderChat(w, r, http.StatusOK, data)
 }
 
