@@ -14,9 +14,8 @@ import (
 )
 
 // TestWorkerDeletesExpiredSessions runs the worker as cmd/api wires it.
-// The hourly schedule sends the session cleanup to the auth queue, the
-// consumer of the migration handles it, and the cleanup keeps the live
-// session.
+// The hourly schedule sends the session cleanup, the auth handler runs
+// it, and the cleanup keeps the live session.
 func TestWorkerDeletesExpiredSessions(t *testing.T) {
 	t.Parallel()
 	pool := testdb.New(t)
@@ -43,9 +42,9 @@ func TestWorkerDeletesExpiredSessions(t *testing.T) {
 	if handled != 1 {
 		t.Fatalf("RunDue handled %d messages, want the one cleanup", handled)
 	}
-	var dead int
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM pgque.dead_letter").Scan(&dead); err != nil || dead != 0 {
-		t.Fatalf("dead letters = %d, %v; want 0", dead, err)
+	var messages int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM queue_messages").Scan(&messages); err != nil || messages != 0 {
+		t.Fatalf("messages left = %d, %v; want 0: a done message is deleted, and no dead letter stays", messages, err)
 	}
 	rows, _ := pool.Query(t.Context(), "SELECT token_hash FROM sessions")
 	left, err := pgx.CollectRows(rows, pgx.RowTo[string])

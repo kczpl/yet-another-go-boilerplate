@@ -55,7 +55,7 @@ The context adds these keys when they exist:
 |---|---|
 | `request_id` | `web.LogRequests`; also the `X-Request-ID` response header |
 | `user_id` | `auth.LoadIdentity` |
-| `queue`, `consumer`, `message_id`, `message_type`, `message_retries` | the queue worker |
+| `message_id`, `message_type`, `message_retries` | the queue worker |
 
 The summary records:
 
@@ -125,8 +125,8 @@ example `user_id`.
 | `db_query_errors_total`, `db_slow_queries_total` | counter | |
 | `db_pool_acquired_conns`, `db_pool_idle_conns`, `db_pool_total_conns`, `db_pool_max_conns` | gauge | |
 | `db_pool_empty_acquire_total`, `db_pool_empty_acquire_wait_seconds_total` | counter | |
-| `queue_messages_total` | counter | `queue`, `type`, `outcome` (`done`, `stopped`, `retry`, `dead`) |
-| `queue_message_duration_seconds` | histogram | `queue`, `type` |
+| `queue_messages_total` | counter | `type`, `outcome` (`done`, `stopped`, `retry`, `dead`) |
+| `queue_message_duration_seconds` | histogram | `type` |
 | `model_calls_total` | counter | `kind`, `model`, `outcome` |
 | `model_call_duration_seconds` | histogram | `kind`, `model` |
 | `model_tokens_total` | counter | `model`, `direction` |

@@ -2,10 +2,9 @@
 
 A minimal, feature-based Go web service template: stdlib `net/http`,
 PostgreSQL through pgx, server-rendered HTML with vendored htmx, embedded
-SQL migrations, background jobs on PgQue (a queue in PostgreSQL that a
-migration installs), `log/slog` with one log schema, Prometheus metrics on
-the standard library, performance budgets, and tests against a real
-database. There are no frameworks, no ORM, and no DI container: `internal/app` wires
+SQL migrations, background jobs on a table in PostgreSQL, `log/slog` with
+one log schema, Prometheus metrics on the standard library, performance
+budgets, and tests against a real database. There are no frameworks, no ORM, and no DI container: `internal/app` wires
 everything explicitly.
 
 ## Starting a new project
@@ -38,8 +37,8 @@ the details.
 
 - Do not add a dependency. The only direct dependency is pgx. A model
   provider calls its API with `net/http`; never add the SDK of a
-  provider. The job queue calls the SQL API of PgQue with pgx; do not add
-  a PgQue client module. [core.md]
+  provider. The job queue is a table in PostgreSQL; do not add a queue
+  module. [core.md]
 - Features never import each other. `internal/platform` never imports a
   feature. Only `internal/app` wires features: `app.go` the routes,
   `worker.go` the jobs. [core.md]
@@ -65,8 +64,7 @@ the details.
 - Only `config.Load` reads the environment. [core.md]
 - A job handler returns when its ctx ends, and a second run of the job is
   safe. Send a message only with `queue.Send`, in the transaction of the
-  write. Never put a secret or private text in a payload. Never edit the
-  vendored PgQue migration; upgrade it with a new migration.
+  write. Never put a secret or private text in a payload.
   [core.md, database.md]
 - Never log a key, a password, a token, a prompt, a state, or an answer.
   [security.md]
@@ -89,7 +87,7 @@ the details.
 | Add a feature that calls a model | core.md "Model Providers" | copy `internal/chat/` (LLM) or `internal/triage/` (System One) |
 | Add a model provider | core.md "Add a Provider" | `internal/platform/llm/anthropic/`, `internal/platform/systemone/typesafe/` |
 | Add an API with the Chat Completions shape | core.md "Add a Provider" | one `chatcompletions.New` in `newLLM` (`internal/app/models.go`) |
-| Add a background or a scheduled job | core.md "Background Jobs" | `internal/auth/jobs.go`, `internal/app/worker.go`, `migrations/*_create_auth_queue.sql` |
+| Add a background or a scheduled job | core.md "Background Jobs" | `internal/auth/jobs.go`, `internal/app/worker.go` |
 | Add or change a route, a handler, a template | http.md | `internal/note/http.go` |
 | Change the look: colors, accent, font, shapes, a component | style.md | `internal/platform/web/static/style.css`, `just theme "#2563eb"` |
 | Stream a response (SSE) | http.md "Streaming (SSE)" | `internal/chat/http.go`, `internal/platform/web/sse.go` |

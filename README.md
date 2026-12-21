@@ -17,12 +17,10 @@ frameworks, no ORM, no DI container, no mocks.
 
 **One direct dependency: pgx.** Sessions, password hashing, CSRF
 protection, rate limits, Server-Sent Events, templates, and migrations
-come from the standard library. Background jobs run on
-[PgQue](https://pgque.dev), a queue in PostgreSQL that a migration
-installs as plain SQL; the worker calls it through pgx. Every model provider (Anthropic, Bedrock,
-Mistral, xAI, local servers, TypeSafe) calls its API with `net/http` and
-uses no SDK. `go.mod` pins the Go version, and the Dockerfile uses the
-same one.
+come from the standard library. Background jobs run on one table in the
+same database. Every model provider (Anthropic, Bedrock, Mistral, xAI,
+local servers, TypeSafe) calls its API with `net/http` and uses no SDK.
+`go.mod` pins the Go version, and the Dockerfile uses the same one.
 
 ## Starting a new project
 
@@ -126,8 +124,7 @@ the code easy to read for a person and easy to change for a coding agent.
 
 ```
 cmd/api/            main: config → pool → migrate → app.New → server; subcommands: migrate, adduser, resetpassword, worker
-migrations/         embedded SQL migrations, applied on startup (append-only, timestamp-named);
-                    one of them installs PgQue
+migrations/         embedded SQL migrations, applied on startup (append-only, timestamp-named)
 internal/
   platform/         shared infrastructure — features import it, it imports no feature
     config/         common settings and database configuration
@@ -135,7 +132,7 @@ internal/
     metrics/        counters, gauges and histograms in Prometheus format
     database/       pgx pool + embedded SQL migrator
     logging/        slog construction + context-carried log attributes
-    queue/          background jobs on PgQue: consumers, retries, schedules, one active worker
+    queue/          background jobs on a table: Send, Worker, retries, dead letters, schedules
     llm/            provider-neutral core for text models; anthropic/ (Claude, Bedrock),
                     chatcompletions/ (Mistral, xAI, local servers); both on net/http
     systemone/      provider-neutral core for System One models; typesafe/ (net/http)
@@ -422,81 +419,51 @@ step-by-step list is "Add a Provider" in
 
 ## Background jobs
 
-Background jobs run on [PgQue](https://pgque.dev)
-([source](https://github.com/NikolayS/pgque)), a message queue in
-PostgreSQL. PgQue is plain SQL and PL/pgSQL: a migration installs it, and
-it needs no extension, no broker, and no extra Go module.
-[`internal/platform/queue`](internal/platform/queue) calls its SQL API
-with pgx. The same binary runs the HTTP server and the worker:
+Background jobs run on one table in PostgreSQL: `queue_messages`
+([`migrations/`](migrations), `*_create_queue.sql`).
+[`internal/platform/queue`](internal/platform/queue) sends, runs, and
+retries the messages. There is no broker, no extension, and no extra Go
+module. The same binary runs the HTTP server and the worker:
 
 ```bash
 just worker                                                      # the worker on the host
-docker compose up --build --scale worker=3 api worker postgres   # one active worker, two that wait
+docker compose up --build --scale worker=3 api worker postgres   # three workers share the messages
 ```
 
-### How a message moves through PgQue
+### How a message moves through the queue
 
-PgQue keeps a log of messages, not a table of job rows. A producer adds a
-message to a queue. A consumer is a named cursor on the queue. A tick
-marks a position in the log, and the messages between two ticks are one
-batch. The consumer reads a batch, handles each message, and finishes the
-batch. Then its cursor moves past the batch.
+A row of `queue_messages` is one message. The column `run_at` is the time
+at which the message is due.
 
 ```
-         send               tick             next_batch               ack
-producer ─────► queue log ─────► batch ────────────► consumer ─────► the cursor moves on
-                    ▲                                    │
-                    │ due after the backoff              │ handler error
-                    └──── retry queue ◄─── finish ◄──────┤
-                                                         │ no retries left, or queue.Permanent
-                                                         └──► dead letter queue (kept 7 days)
+          Send                   claim               handler
+producer ─────► queue_messages ─────────► worker ──────────────► done: the row is deleted
+                      ▲                     │
+                      │ run_at + backoff    │ handler error
+                      └─────────────────────┤
+                                            │ no retries left, or queue.Permanent
+                                            └──► dead letter: dead_at + last_error (kept 7 days)
 ```
 
-1. **Send.** `queue.Send` calls `pgque.send` in the transaction of the
-   write. A schedule slot sends a message in the same way.
-2. **Tick.** The active worker calls `pgque.ticker()` every second.
-   PgQue makes a tick when a queue has new messages and its tick lag (3 s
-   by default) has passed, or when 500 messages wait.
-3. **Batch.** After a tick, each consumer opens its next batch
-   (`pgque.next_batch`) and reads all its messages.
-4. **Handle.** The worker calls the handler of each message type, in
-   order. The context of a handler ends at the timeout of its type.
-5. **Finish.** One transaction stores the results. A failed message goes
-   to the retry queue (`pgque.event_retry_raw`) or to the dead letter
-   queue (`pgque.event_dead`). One statement stores all failures and reads
-   the batch only once, so a large batch also finishes quickly. Then
-   `pgque.ack` closes the batch. A rollback leaves the batch open, so the
-   next call delivers the whole batch again.
-6. **Maintain.** Every 10 seconds, the active worker moves the due
-   retries back to their queues, runs the table rotation of PgQue, and
-   deletes the dead letters that are older than 7 days. The maintenance
-   runs in its own goroutine on the pool, so a slow pass does not delay
-   the ticks.
-
-PgQue does not update or delete a message row. Each queue writes into
-three tables, and PgQue empties the oldest table with `TRUNCATE` when all
-consumers are past it (every 2 hours by default). The queue tables collect
-no dead rows, so they need no autovacuum tuning.
-
-### Create a queue
-
-Each feature has its own queue with the name of the feature. A migration
-creates the queue and subscribes the consumer of the worker. Subscribe the
-consumer before the first message: a new consumer does not see the older
-messages.
-
-```sql
--- migrations/20261026215435_create_auth_queue.sql
-SELECT pgque.create_queue('auth');
-SELECT pgque.subscribe('auth', 'worker');
--- Optional: the retry limit (default 5) and a shorter tick lag (default 3 s).
--- SELECT pgque.set_queue_config('auth', 'max_retries', '10');
--- SELECT pgque.set_queue_config('auth', 'ticker_max_lag', '500 milliseconds');
-```
-
-`Run` and `RunDue` stop with an error when a consumer has no
-subscription. A check that fails for another reason, for example during a
-database restart, retries every 5 seconds.
+1. **Send.** `queue.Send` inserts a row in the transaction of the write.
+   The message is due at once. A schedule slot inserts a row in the same
+   way.
+2. **Claim.** A worker asks for due messages each second. It takes the due
+   message with the oldest `run_at` (`FOR UPDATE SKIP LOCKED`), so each
+   message goes to one worker. The same statement moves `run_at` forward
+   by a lease and counts the run. The lease is the longest handler timeout
+   plus 1 minute.
+3. **Handle.** The worker calls the handler of the message type. The
+   context of the handler ends at the timeout of its type. One worker
+   process runs up to 4 messages at the same time (`concurrency` in
+   [`worker.go`](internal/platform/queue/worker.go)).
+4. **Store.** A done message is deleted. A failed message gets a new
+   `run_at` after a backoff, and `last_error` keeps the error text. A
+   message with no retries left becomes a dead letter.
+5. **Crash.** A crash leaves the claimed row in the table. The message
+   becomes due again when its lease ends.
+6. **Maintain.** Each minute, a worker deletes the dead letters that are
+   older than 7 days.
 
 ### Send a message
 
@@ -507,25 +474,24 @@ in the same transaction. The message then exists only when the rows exist:
 // internal/toy/postgres.go
 err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
 	// ... INSERT INTO toys ...
-	_, err := queue.Send(ctx, tx, "toy", "toy.send_receipt", receipt{ToyID: toy.ID}) // ids, never secrets
+	_, err := queue.Send(ctx, tx, "toy.send_receipt", receipt{ToyID: toy.ID}) // ids, never secrets
 	return err
 })
 ```
 
-PgQue 0.2 has no delayed delivery: a message goes out after the next
-tick.
+A message type has the form `<feature>.<action>`, with 1 to 100
+characters: `a-z`, `0-9`, `_`, and `.`. A new type needs no migration.
 
 ### Handle a message
 
-A feature registers its consumer and its handlers in `jobs.go`, as it
+A feature registers its handlers and its schedules in `jobs.go`, as it
 registers its routes in `http.go`. The session cleanup is the example
 ([`internal/auth/jobs.go`](internal/auth/jobs.go)):
 
 ```go
 func Jobs(w *queue.Worker, svc *Service) {
-	c := w.Consumer("auth", "worker")
-	c.Handle("auth.delete_expired_sessions", time.Minute, handleDeleteExpired(svc))
-	w.Schedule("auth", "auth.delete_expired_sessions", time.Hour, 0) // every hour, on the hour (UTC)
+	w.Handle(deleteExpiredType, time.Minute, handleDeleteExpired(svc))
+	w.Schedule(deleteExpiredType, time.Hour, 0) // every hour, on the hour (UTC)
 }
 ```
 
@@ -535,146 +501,95 @@ the `Jobs` function of each feature. It is the wiring point of the jobs, as
 
 ### Retries, schedules, and shutdown
 
-- **Retries.** A handler error sends the message to the retry queue
-  after a backoff: 15 s, 30 s, 1 min, and so on, up to 1 hour, plus up to
-  25 % random jitter. After the retry limit of the queue (`max_retries`,
-  default 5), the message goes to the dead letter queue with the error
-  text as its reason. `queue.Permanent(err)` sends it there at once, for
-  example for a bad payload. A panic and a timeout count as errors.
-- **One failure, one retry.** A failure retries only its own message. The
-  other messages of the batch are done.
-- **A batch that never finishes.** PgQue counts a retry only when the
-  worker sends the message to the retry queue. A handler that crashes the
-  process (for example, out of memory) or hangs without its context
-  leaves the batch open, and the batch comes back without a retry. So the worker counts
-  these runs in `queue_batch_runs`. After 3 runs that did not finish, it
-  skips the handlers and sends each message of the batch to the retry
-  queue (ERROR log `batch did not finish in earlier runs`). A message that
-  crashes each batch therefore reaches the dead letter queue in the end,
-  and the queue does not stop.
-- **A type without a handler** also retries and then goes to the dead
-  letter queue. A consumer must handle every message type of its queue.
-- **Schedules.** `Schedule(queue, type, every, offset)` sends one message
-  in each slot, in UTC. `every = 24h` and `offset = 3h` send it daily at
-  03:00 UTC. The row of the type in `job_schedules` keeps the last slot,
-  so each slot goes out once, also when another worker becomes active. A
-  slot that no worker saw does not run later. A failed slot retries with
-  the backoff (about 8 minutes in total with 5 retries), so with a short
-  interval it can run after the next slot. PgQue has no scheduler, so
-  `job_schedules` and `queue_batch_runs` are the only tables of the
-  template queue code.
-- **Shutdown.** On SIGTERM, the worker stops opening batches and gives the
-  running handlers 10 s. Then it cancels their contexts and finishes the
-  batch: a done message stays done, and only a stopped message returns to
-  the queue. The stopped run does not count as a retry, so a deploy cannot
-  send a message to the dead letter queue. The compose
-  `stop_grace_period` of the worker is 15 s for this reason.
+- **Retries.** A handler error runs the message again after a backoff:
+  15 s, 30 s, 1 min, and so on, up to 1 hour, plus up to 25 % random
+  jitter. After 10 retries (about 3 hours, so a job outlives a short
+  outage of a provider), the message becomes a dead letter with the error
+  text in `last_error`. `queue.Permanent(err)` makes it a dead letter at
+  once, for example for a bad payload. A panic and a timeout count as
+  errors.
+- **A message that never finishes.** Each claim counts a run, also a run
+  that a crash stopped (for example, out of memory). A message that did
+  not finish in 11 runs becomes a dead letter, and its handler does not
+  run again. So a message that crashes the process cannot stop the queue.
+- **A type without a handler** also retries and then becomes a dead
+  letter. Register a handler for each type that the code sends.
+- **Schedules.** `Schedule(type, every, offset)` sends one message in each
+  slot, in UTC. `every = 24h` and `offset = 3h` send it daily at 03:00
+  UTC. A weekly slot starts on Monday. The row of the type in
+  `queue_schedules` keeps the last slot, and an upsert sends each slot
+  once, also with many workers. Nobody sends the slots that passed while no
+  worker ran. Two slots can run at the same time when a run takes longer
+  than the interval.
+- **Shutdown.** On SIGTERM, the worker takes no new message and gives the
+  running handlers 10 s. Then it ends their contexts. A stopped message
+  returns to the queue at once, and the stopped run does not count, so a
+  deploy cannot make a dead letter. The compose `stop_grace_period` of the
+  worker is 15 s for this reason.
 
-To run a dead letter again, replay it. It goes back to its queue as a new
-message:
+### Many workers, one database
 
-```sql
-SELECT dl_id, dl_reason, ev_type, ev_data FROM pgque.dlq_inspect('auth');
-SELECT pgque.dlq_replay(42);                 -- one dead letter
-SELECT * FROM pgque.dlq_replay_all('auth');  -- all dead letters of the queue
-```
-
-### Many replicas, one database
-
-PgQue gives a batch to a consumer, not to a process: two processes that
-read the same consumer get the same batch. So only one worker is active:
-
-- Each worker tries to take a session advisory lock. The worker with the
-  lock is active: it runs the ticker, the maintenance, the schedules, and
-  the consumers. Each consumer runs in its own goroutine, one batch at a
-  time. Only the ticker uses the lock connection, so each tick also checks
-  the lock.
-- The other workers wait and try again every 5 seconds. When the active
-  worker stops or its database session ends, the lock is free, and a
-  waiting worker takes over.
-- An active worker that loses its lock connection stops its handlers at
-  once. Their messages return to the queue.
-
-Keep these points in mind:
-
-- **Delivery is at least once.** A crash in the middle of a batch delivers
-  the whole batch again, also the messages that were done.
-  Write each handler so that a second run is safe.
-- **More replicas give failover, not throughput.** The messages of one
-  consumer run one after another in one process. To spread the load, give
-  a feature its own queue. PgQue has cooperative consumers for parallel
-  work on one queue, but they are experimental in PgQue 0.2, and the
-  template does not use them.
-- **Connections.** The active worker keeps one pool connection for the
-  lock. Each process has its own pool (the pgx default is the larger of 4
-  and the number of CPUs; set `pool_max_conns` in `DATABASE_URL` to change
-  it). Keep the sum over all API and worker replicas below
-  `max_connections` of PostgreSQL.
+- **Delivery is at least once.** A crash during a run delivers the message
+  again after its lease. Write each handler so that a second run is safe:
+  check the state first, use an upsert, or send the message id as the
+  idempotency key to an external service. An id never comes back for a new
+  message.
+- **More workers give more throughput.** Each worker process runs 4
+  messages at the same time, so a slow model call does not stop the other
+  jobs until all handlers are busy. Start more replicas for more.
+- **No order.** Messages that run at the same time can finish in any
+  order. When a job must follow another job, send it from the handler of
+  the first job.
+- **Connections.** Each process has its own pool (the pgx default is the
+  larger of 4 and the number of CPUs; set `pool_max_conns` in
+  `DATABASE_URL` to change it). Keep the sum over all API and worker
+  replicas below `max_connections` of PostgreSQL.
 - **Payloads and logs.** Store ids in a payload, not secrets or private
-  text. The worker logs the queue, the consumer, the message id, the type,
-  the retry count, and the error, never the payload. The dead letter queue
-  stores the error text, so keep private text out of the handler errors.
-- **One ticker.** The active worker drives PgQue. Do not also start the
-  pg_cron jobs of PgQue (`pgque.start()`).
+  text. The worker logs the message id, the type, the retry count, and the
+  error, never the payload. `last_error` stores the error text, so keep
+  private text out of the handler errors.
 
 ### Operate the queue
 
 The worker serves its metrics on `DEBUG_ADDR` (`just metrics 6061`):
-`queue_messages_total` counts the results. PgQue has SQL functions for the
-state of the queues:
+`queue_messages_total` counts the results. The state of the queue is in the
+table:
 
 ```sql
--- The queues: the time since the last tick and the new messages.
-SELECT queue_name, ticker_lag, ev_new, last_tick_id FROM pgque.get_queue_info();
+-- The due messages and the age of the oldest one.
+SELECT count(*), now() - min(run_at) AS behind FROM queue_messages
+WHERE dead_at IS NULL AND run_at <= now();
 
--- The consumers: the age of the finished position and the waiting messages.
-SELECT queue_name, consumer_name, lag, last_seen, pending_events FROM pgque.get_consumer_info();
+-- The dead letters and their errors.
+SELECT id, type, runs, last_error, dead_at FROM queue_messages
+WHERE dead_at IS NOT NULL ORDER BY id;
 
--- The last dead letters of a queue and their reasons.
-SELECT dl_time, ev_type, dl_reason FROM pgque.dlq_inspect('auth', 50);
+-- Run one dead letter again (here the message with the id 42).
+UPDATE queue_messages SET dead_at = NULL, runs = 0, last_error = NULL, run_at = now()
+WHERE id = 42;
 ```
 
 Set alerts on these signals:
 
-- **A consumer falls behind.** Its `lag` grows, for example over 5
-  minutes. This alert finds a stopped worker and a worker that cannot keep
-  up. An idle queue ticks less often (down to once per minute), so allow
-  for that.
-- **A message went to the dead letter queue.** The worker logs `message
-  failed; it goes to the dead letter queue` at ERROR. The maintenance
-  deletes a dead letter after 7 days, so the alert must come before that.
-- **The worker lost its lock.** The ERROR record `worker lost the worker
-  lock` means that the database session of the active worker ended.
+- **A message became a dead letter.** The worker logs `message failed; it
+  goes to the dead letter queue` at ERROR. The maintenance deletes a dead
+  letter after 7 days, so the alert must come before that.
+- **The queue falls behind.** `behind` grows, for example over 5 minutes.
+  No worker runs, or the workers cannot keep up.
+- **A query of a worker failed.** The worker logs `running the due
+  messages` at ERROR and tries again after 5 seconds.
 
 Know these limits before you depend on the queue:
 
 - **A handler must return when its context ends.** Go cannot stop a
-  goroutine from the outside. A handler that ignores its context blocks
-  its consumer until the process exits. At shutdown, the worker logs `a
-  handler ignored the end of its context` at ERROR.
-- **Latency.** A message usually starts 1 to 4 seconds after the commit:
-  the tick lag of its queue plus the tick period. Set a shorter
-  `ticker_max_lag` on a queue for a shorter wait. A retry starts up to 10
-  seconds after its backoff.
-- **A batch stays in memory.** The worker reads a whole batch at once,
-  and a burst between two ticks makes a large batch. Keep payloads small.
-- **Not included:** priorities, delayed messages, unique messages, a
-  cancel operation, LISTEN/NOTIFY wakeups, and an admin page. Add one only
-  when a feature needs it.
-
-### Roles and upgrades
-
-The install migration creates three roles: `pgque_reader`,
-`pgque_writer`, and `pgque_admin`. A role belongs to the server, not to
-one database, so the role that runs the migrations needs `CREATEROLE`, or
-an administrator creates the three roles first. The app and the worker use
-the role that owns the migrations, so they can call every PgQue function.
-With separate roles, the API needs `pgque_writer`, and the worker needs
-`pgque_admin`: the ticker and the maintenance are admin functions.
-
-To upgrade PgQue, add a migration with the `sql/pgque.sql` file of the
-new release. The file upgrades an install in place. Record the version and
-the checksum in [`docs/third-party.md`](docs/third-party.md).
+  goroutine from the outside. A handler that ignores its context keeps one
+  of the 4 slots until the process exits. After its lease, another worker
+  runs the message again, and the late result does not count.
+- **Latency.** An idle worker starts a message within about 1 second after
+  the commit.
+- **Not included:** priorities, delayed messages, unique messages, a cancel
+  operation, LISTEN/NOTIFY wakeups, and an admin page. Add one only when a
+  feature needs it.
 
 ## Observability
 
@@ -773,7 +688,7 @@ new migration rebuilds the template automatically.
 | Business rules + SQL | `internal/<feature>/service_test.go` | validation, ownership, pages — against a real database |
 | Model features | `internal/chat`, `internal/triage` | prompt, caps, and decisions with a stub provider, no database |
 | Provider adapters | `internal/platform/llm/anthropic`, `llm/chatcompletions`, `systemone/typesafe` | request mapping, response parsing, errors without the key — against `httptest.Server` |
-| Job queue | `internal/platform/queue`, `internal/app/worker_test.go` | send, retries, dead letters, schedules, maintenance, shutdown, one active worker — against PgQue in a real database |
+| Job queue | `internal/platform/queue`, `internal/app/worker_test.go` | send, claims, leases, retries, dead letters, schedules, shutdown, many workers — against a real database |
 | Platform | `internal/platform/*`, `cmd/api` | migrator, middleware, config, SSE, startup |
 
 A flow test reads like a user session. The test client in
@@ -879,7 +794,7 @@ ideas; the rules hold the details.
 | [`security.md`](.agents/rules/security.md) | sessions, passwords, CSRF, headers, rate limits, the production checklist |
 | [`observability.md`](.agents/rules/observability.md) | the log schema, errors that are never silent, metrics, debugging, the performance budgets |
 
-Third-party code (pgx, PgQue, htmx, the Inter font, the vendored skills) is listed
+Third-party code (pgx, htmx, the Inter font, the vendored skills) is listed
 in [`docs/third-party.md`](docs/third-party.md).
 
 ## Working with AI agents
@@ -908,9 +823,6 @@ accounts. Point the orchestrator at `/livez` (liveness, no
 database) and `/readyz` (readiness, a database ping). Run the worker as a
 separate deployment (`api worker`) with a stop grace period of at least
 15 s, and set the alerts from [Operate the queue](#operate-the-queue).
-The PgQue migration creates three database roles, so the role that runs
-the migrations needs `CREATEROLE` (see [Roles and
-upgrades](#roles-and-upgrades)).
 Before a public deployment, work through "Not Included — Add Before
 Production" in [`.agents/rules/security.md`](.agents/rules/security.md):
 TLS, limits for many replicas, a model budget, metrics, backups, and

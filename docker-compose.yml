@@ -33,9 +33,8 @@ services:
         condition: service_healthy
 
   # The worker runs the background jobs (internal/platform/queue) from the
-  # same image. It also drives the PgQue ticker and maintenance. Start more
-  # replicas with --scale worker=3: one replica is active, and the others
-  # wait to take over. Add the keys that a job needs.
+  # same image. Start more replicas with --scale worker=3: they share the
+  # messages. Add the keys that a job needs.
   worker:
     build: *build
     command: ["worker"]

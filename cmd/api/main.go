@@ -184,7 +184,8 @@ func parseCommand(args []string) (string, command, error) {
 		}
 		// The worker runs the background jobs until a signal stops it.
 		return "worker", func(ctx context.Context, e env) error {
-			return app.NewWorker(e.logger, e.cfg, e.pool, e.reg).Run(ctx)
+			app.NewWorker(e.logger, e.cfg, e.pool, e.reg).Run(ctx)
+			return nil
 		}, nil
 	default:
 		return "", nil, fmt.Errorf("unknown command %q (expected migrate, adduser, resetpassword, or worker)", args[1])

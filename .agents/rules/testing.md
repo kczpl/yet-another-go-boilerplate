@@ -74,8 +74,7 @@ pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
     provider registers with its key or its URL, and a model of a provider
     without its key stops startup.
   - `worker_test.go` — `app.NewWorker` as `cmd/api worker` wires it: the
-    hourly schedule sends the session cleanup to the auth queue of the
-    migrations, and the cleanup runs.
+    hourly schedule sends the session cleanup, and the cleanup runs.
   - `health_test.go` — the probes and the static assets.
   - `security_test.go` — the security invariants.
   - `observability_test.go` — the log schema through the full handler
@@ -108,30 +107,21 @@ pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
   error must not contain the key or the request text. An error event in
   the stream and a line over the cap also need a test.
   `TestNewKeepsTheBasePath` checks the Bedrock route (`/anthropic/`).
-- The job queue (`internal/platform/queue`) tests against PgQue in a real
-  database. Each test creates its own queue and consumer with SQL
-  (`newPool`). A test drives the worker with `RunDue`: it sends the due
-  schedule slots, runs the maintenance, forces a tick on each consumed
-  queue, and runs every ready batch. A test never waits for a backoff: it
-  moves `ev_retry_after` of `pgque.retry_queue` with SQL
-  (`makeRetriesDue`). A test of `Run` sets short intervals with
-  `SetIntervals` and waits for a handler signal or a log record, never
-  for time. `export_test.go` also gives the tests `SetClock` (the clock
-  of the schedules), `SetShutdownGrace`, and `WorkerLockID`. A test
-  simulates a crash with `openBatchAndCrash`: it opens a batch with SQL
-  and stores the earlier runs. `queue_test.go` covers the send, the
-  handlers, the retries, the dead letters, the batch runs, and the
-  maintenance; `worker_test.go` covers the registration, the schedules,
-  and `Run`. Keep the tests of these invariants: a send joins the
-  transaction, a failure retries only its message with the backoff and
-  then goes to the dead letter queue, the log names that result,
-  `Permanent` skips the retries, a batch that does not finish in 3 runs
-  retries its messages, each schedule slot goes out once across workers,
-  one worker is active and another worker takes over, a lost lock stops
-  the handlers, the startup check retries, the maintenance rotates the
-  tables and purges old dead letters, the logs omit the payload, and a
-  shutdown returns only the messages that are not done, without the cost
-  of a retry.
+- The job queue (`internal/platform/queue`) tests against a real
+  database. A test drives the worker with `RunDue`: it runs the
+  maintenance, sends the due schedule slots, and runs every due message. A
+  test never waits for a backoff or a lease: it moves `run_at` with SQL
+  (`makeDue`). A test of `Run` sets a short interval with
+  `SetPollInterval` and waits for a handler signal, never for time.
+  `export_test.go` also gives the tests `SetClock` (the clock of the
+  schedules) and `SetShutdownGrace`. A test simulates a crash with an
+  `UPDATE` of `runs` and `run_at`. Keep the tests of these invariants: a
+  send joins the transaction, many workers claim each message once, a late
+  result does not change the next run, a slow handler does not stop the
+  others, a failure retries with the backoff and then becomes a dead
+  letter, `Permanent` skips the retries, a crashed run counts, each
+  schedule slot goes out once across workers, the logs omit the payload,
+  and a shutdown returns a stopped message without the cost of a retry.
 - A feature with jobs tests the rules in `service_test.go` and the
   wiring through `app.NewWorker` and `RunDue` in
   `internal/app/worker_test.go`.
