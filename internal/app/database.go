@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -15,11 +16,25 @@ import (
 
 // New connects the HTTP handler to the database.
 func New(logger *slog.Logger, cfg config.Config, db *database.DB, models Models, reg *metrics.Registry) http.Handler {
-	repos := repositories{
+	return newHandler(logger, cfg, newRepositories(db), models, reg)
+}
+
+// AddUser creates an account and prints its generated password once.
+func AddUser(ctx context.Context, db *database.DB, email, name string, stdout io.Writer) error {
+	return addUser(ctx, newRepositories(db), email, name, stdout)
+}
+
+// ResetPassword gives an account a new password, ends its sessions, and
+// prints the password once.
+func ResetPassword(ctx context.Context, db *database.DB, email string, stdout io.Writer) error {
+	return resetPassword(ctx, newRepositories(db), email, stdout)
+}
+
+func newRepositories(db *database.DB) repositories {
+	return repositories{
 		users:    user.NewRepo(db),
 		notes:    note.NewRepo(db),
 		sessions: auth.NewRepo(db),
 		ping:     func(ctx context.Context) error { return database.Ping(ctx, db) },
 	}
-	return newHandler(logger, cfg, repos, models, reg)
 }

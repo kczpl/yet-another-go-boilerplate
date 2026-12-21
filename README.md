@@ -81,7 +81,8 @@ The image is distroless and runs as the nonroot user (uid 65532). An
 empty named volume gets this owner. A bind mount needs a host directory
 that uid 65532 can write.
 
-There is no register page: `adduser` creates accounts. Log in at
+There is no register page: `adduser` creates accounts, and
+`resetpassword` replaces a lost password. Log in at
 <http://localhost:8080>. The `/me` dashboard has one card per example
 feature:
 
@@ -143,7 +144,7 @@ the code easy to read for a person and easy to change for a coding agent.
 
 ```
 cmd/api/            main: config → database → migrate → app.New → server + worker;
-                    subcommands: migrate, adduser, backup
+                    subcommands: migrate, adduser, resetpassword, backup
 migrations/         embedded SQL migrations, applied on startup (append-only;
                     new files are timestamp-named)
 internal/
@@ -903,6 +904,7 @@ just app / compose / build / fmt / lint / types / complexity / test / ci
 just migrate                          # apply migrations (startup does this too)
 just makemigration create_toys_table  # new migration file (timestamp-named)
 just adduser bob@example.com "Bob"    # create an account, prints the password
+just resetpassword bob@example.com    # new password for a lost one, ends all sessions
 just backup backup.db                 # a consistent copy of the database, also while the app runs
 just theme "#2563eb"                  # new accent color in style.css and the favicon
 just vulncheck                        # govulncheck
@@ -962,8 +964,9 @@ instead of `AGENTS.md`.
 
 ## Before production
 
-The template deliberately has no public registration, password reset, or
-generic unit of work. The app runs as one process on one host:
+The template deliberately has no public registration, no reset page, and
+no generic unit of work: `api adduser` and `api resetpassword` manage the
+accounts. The app runs as one process on one host:
 
 - **One process on one VPS.** Run one replica only, behind a TLS proxy:
   one container with compose, or one systemd service (see [Run with

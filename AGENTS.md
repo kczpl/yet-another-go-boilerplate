@@ -194,6 +194,7 @@ just fmt / lint / types / complexity / build / migrate
 just makemigration create_toys_table
 just theme "#2563eb"                 # new accent color
 just adduser bob@example.com "Bob"   # prints a generated password once
+just resetpassword bob@example.com   # prints a new password, ends the sessions
 just backup backups/app-$(date +%F).db  # a consistent copy while the app runs
 go doc database/sql.DB.QueryRowContext       # the API of a symbol
 go doc -src modernc.org/sqlite.Error.Code    # its source

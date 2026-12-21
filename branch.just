@@ -73,6 +73,10 @@ migrate:
 adduser email name:
   ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api adduser "$1" "$2"
 
+# Give an account a new password, end its sessions, and print the password.
+resetpassword email:
+  ENVIRONMENT="${ENVIRONMENT:-development}" go run ./cmd/api resetpassword "$1"
+
 # Create a migration file. Use a name such as create_toys_table.
 makemigration name:
   #!/usr/bin/env bash

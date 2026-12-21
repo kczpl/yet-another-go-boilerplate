@@ -106,6 +106,24 @@ func (r *Repo) Update(ctx context.Context, id, email, name string) (User, error)
 	return u, nil
 }
 
+// UpdatePassword implements Repository.
+func (r *Repo) UpdatePassword(ctx context.Context, email, passwordHash string) (User, error) {
+	u, err := scanUser(r.db.QueryRowContext(ctx, `
+		UPDATE users
+		SET password_hash = @password_hash, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		WHERE lower(email) = lower(@email)
+		RETURNING `+userColumns,
+		sql.Named("email", email),
+		sql.Named("password_hash", passwordHash)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("updating the password: %w", err)
+	}
+	return u, nil
+}
+
 func isUniqueViolation(err error) bool {
 	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
 	return ok && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE

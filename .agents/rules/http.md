@@ -251,11 +251,12 @@ Progressive enhancement — every flow must work without JavaScript:
   names and argument counts before any configuration or database work.
   Subcommands: `migrate` applies migrations and exits; `adduser <email>
   <name>` creates an account with a generated password and prints it once
-  to stdout; `backup <file>` writes a consistent copy of the database to
-  a new file (see database.md "Backups"). Without a subcommand, `run`
-  serves. The server, `migrate`, and `adduser` apply the migrations
-  first. `backup` does not: the binary of a new release must not change
-  the schema under the running server. So `backup` also needs an
+  to stdout; `resetpassword <email>` gives an account a new password and
+  ends its sessions; `backup <file>` writes a consistent copy of the
+  database to a new file (see database.md "Backups"). Without a
+  subcommand, `run` serves. Each of them applies the migrations first,
+  except `backup`: the binary of a new release must not change the schema
+  under the running server. So `backup` also needs an
   existing database file. An unknown subcommand is an error — never fall
   through to serving. Add a subcommand as one more case in
   `parseCommand`.

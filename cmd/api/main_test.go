@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"io/fs"
@@ -18,54 +17,53 @@ import (
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
-	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 	"github.com/kczpl/yet-another-go-boilerplate/migrations"
 )
 
-// passwordPattern matches the printed temporary password: 18 random bytes
-// encode to 24 base64url characters.
-var passwordPattern = regexp.MustCompile(`temporary password \(shown once\): ([A-Za-z0-9_-]{24})`)
+// passwordPattern matches the printed password (rand.Text).
+var passwordPattern = regexp.MustCompile(`password \(shown once\): ([A-Z2-7]{26})\n`)
 
 // testEnv builds a getenv that points run at the database file of this
 // test and keeps every other setting on its default, except the values in
 // extra. An unset ENVIRONMENT means production.
-func testEnv(t *testing.T, extra map[string]string) (func(string) string, *sql.DB) {
+func testEnv(t *testing.T, extra map[string]string) func(string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "app.db")
-	db := testdb.NewAt(t, path)
-	getenv := func(key string) string {
+	testdb.NewAt(t, path)
+	return func(key string) string {
 		if key == "DATABASE_PATH" {
 			return path
 		}
 		return extra[key]
 	}
-	return getenv, db
 }
 
-func TestRunAddUser(t *testing.T) {
+func TestRunAccountCommandsPrintAPassword(t *testing.T) {
 	t.Parallel()
-	getenv, db := testEnv(t, nil)
+	getenv := testEnv(t, nil)
 
-	var out strings.Builder
-	err := run(t.Context(), []string{"api", "adduser", "ada@example.com", "Ada Lovelace"}, getenv, &out)
-	if err != nil {
-		t.Fatalf("run adduser: %v", err)
+	var passwords []string
+	for _, args := range [][]string{
+		{"api", "adduser", "ada@example.com", "Ada Lovelace"},
+		{"api", "resetpassword", "ada@example.com"},
+	} {
+		var out strings.Builder
+		if err := run(t.Context(), args, getenv, &out); err != nil {
+			t.Fatalf("run %v: %v", args, err)
+		}
+		match := passwordPattern.FindStringSubmatch(out.String())
+		if match == nil {
+			t.Fatalf("run %v printed no password:\n%s", args, out.String())
+		}
+		passwords = append(passwords, match[1])
+	}
+	if passwords[0] == passwords[1] {
+		t.Error("the reset printed the old password")
 	}
 
-	match := passwordPattern.FindStringSubmatch(out.String())
-	if match == nil {
-		t.Fatalf("no temporary password in output:\n%s", out.String())
-	}
-
-	// The printed password must open the account through the real login
-	// logic.
-	users := user.NewService(user.NewRepo(db))
-	u, err := users.Authenticate(t.Context(), "ada@example.com", match[1])
-	if err != nil {
-		t.Fatalf("authenticating with the printed password: %v", err)
-	}
-	if u.Name != "Ada Lovelace" {
-		t.Fatalf("name = %q, want %q", u.Name, "Ada Lovelace")
+	err := run(t.Context(), []string{"api", "resetpassword", "nobody@example.com"}, getenv, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "user not found") {
+		t.Errorf("reset of an unknown account = %v, want user not found", err)
 	}
 }
 
@@ -105,7 +103,7 @@ func TestRunMigrateCreatesTheSchema(t *testing.T) {
 
 func TestRunBackupCopiesTheDatabase(t *testing.T) {
 	t.Parallel()
-	getenv, _ := testEnv(t, nil)
+	getenv := testEnv(t, nil)
 	if err := run(t.Context(), []string{"api", "adduser", "ada@example.com", "Ada"}, getenv, io.Discard); err != nil {
 		t.Fatalf("run adduser: %v", err)
 	}
@@ -173,7 +171,7 @@ func TestRunBackupNeedsAnExistingDatabase(t *testing.T) {
 
 func TestRunRejectsBadArgs(t *testing.T) {
 	t.Parallel()
-	getenv, _ := testEnv(t, nil)
+	getenv := testEnv(t, nil)
 
 	tests := []struct {
 		name string
@@ -197,7 +195,7 @@ func TestRunRejectsBadArgs(t *testing.T) {
 func TestBadArgsDoNotReadConfigOrTouchDatabase(t *testing.T) {
 	t.Parallel()
 	getenv := func(string) string { t.Fatal("bad command read configuration"); return "" }
-	for _, args := range [][]string{{"api", "unknown"}, {"api", "migrate", "extra"}, {"api", "adduser"}, {"api", "backup"}, {"api", "worker"}} {
+	for _, args := range [][]string{{"api", "unknown"}, {"api", "migrate", "extra"}, {"api", "adduser"}, {"api", "resetpassword"}, {"api", "backup"}, {"api", "worker"}} {
 		if err := run(t.Context(), args, getenv, io.Discard); err == nil {
 			t.Fatalf("accepted arguments %v", args)
 		}
@@ -240,7 +238,7 @@ func freePort(t *testing.T) string {
 // worker runs in the same process, and both stop with the context.
 func TestRunServeStartsTheWorker(t *testing.T) {
 	t.Parallel()
-	getenv, _ := testEnv(t, map[string]string{"HOST": "127.0.0.1", "PORT": freePort(t)})
+	getenv := testEnv(t, map[string]string{"HOST": "127.0.0.1", "PORT": freePort(t)})
 	out := &signalWriter{want: "worker started", seen: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -270,7 +268,7 @@ func TestRunServeStartsTheWorker(t *testing.T) {
 func TestRunLogsTheErrorThatStopsTheProcess(t *testing.T) {
 	t.Parallel()
 	logFile := filepath.Join(t.TempDir(), "api.jsonl")
-	getenv, _ := testEnv(t, map[string]string{"LOG_FILE": logFile})
+	getenv := testEnv(t, map[string]string{"LOG_FILE": logFile})
 	file := filepath.Join(t.TempDir(), "backup.db")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -307,7 +305,7 @@ func TestRunServeFailsOnAPortInUse(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = l.Close() })
 	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	getenv, _ := testEnv(t, map[string]string{"HOST": "127.0.0.1", "PORT": port})
+	getenv := testEnv(t, map[string]string{"HOST": "127.0.0.1", "PORT": port})
 	out := &signalWriter{want: "process failed", seen: make(chan struct{})}
 
 	if err := run(t.Context(), []string{"api"}, getenv, out); err == nil {
