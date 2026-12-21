@@ -48,6 +48,6 @@ git diff --exit-code --name-status "$postgres" "$sqlite" -- internal branch.just
   ':(exclude)internal/platform/database' ':(exclude)internal/platform/queue' \
   ':(exclude)internal/platform/config/config.go' ':(exclude)internal/platform/config/config_test.go' \
   ':(exclude)internal/testdb' ':(exclude,glob)internal/*/postgres*.go' \
-  ':(exclude,glob)internal/*/sqlite*.go' ':(exclude,glob)internal/*/jobs.go' \
+  ':(exclude,glob)internal/*/sqlite*.go' \
   ':(exclude)internal/app/schema_test.go' ':(exclude)internal/app/worker_test.go'
 echo "Shared integration tests and application code match."

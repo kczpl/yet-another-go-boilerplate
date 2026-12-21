@@ -5,7 +5,7 @@ one driver, its own migrations, and a complete server.
 
 | Branch | Use it for | How it runs |
 | --- | --- | --- |
-| [postgres](https://github.com/kczpl/yet-another-go-boilerplate/tree/postgres) | A PostgreSQL service | pgx, a separate PgQue worker, Docker for integration tests |
+| [postgres](https://github.com/kczpl/yet-another-go-boilerplate/tree/postgres) | A PostgreSQL service | pgx, separate worker processes, Docker for integration tests |
 | [sqlite](https://github.com/kczpl/yet-another-go-boilerplate/tree/sqlite) | An application on one host | A local SQLite file, a pure Go driver, a worker in the API process |
 | `main` | Development of the shared code | Go packages and tests, no executable or database |
 

@@ -83,6 +83,15 @@ func (s *Service) End(ctx context.Context, w http.ResponseWriter, r *http.Reques
 	return nil
 }
 
+// EndAll revokes all sessions of userID, for example after a password
+// reset. A stolen session then does not outlive the old password.
+func (s *Service) EndAll(ctx context.Context, userID string) error {
+	if err := s.repo.DeleteByUser(ctx, userID); err != nil {
+		return fmt.Errorf("deleting the sessions of a user: %w", err)
+	}
+	return nil
+}
+
 // DeleteExpired removes all expired sessions in batches and returns the
 // number of removed sessions. SQL already rejects an expired session, so
 // the cleanup only keeps the table small. A scheduled job calls it (see
