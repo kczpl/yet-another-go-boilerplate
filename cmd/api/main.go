@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -12,12 +13,10 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -27,9 +26,17 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/debug"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/metrics"
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 	"github.com/kczpl/yet-another-go-boilerplate/internal/user"
 	"github.com/kczpl/yet-another-go-boilerplate/migrations"
 )
+
+// version is the VCS revision of a Docker build. The build context has no
+// .git directory, so the Dockerfile sets it with -ldflags "-X main.version".
+// Other builds leave it empty: the binary then has the revision.
+var version string
+
+func buildVersion() string { return cmp.Or(version, logging.Version()) }
 
 func main() {
 	ctx := context.Background()
@@ -68,6 +75,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// After the first signal, a second one ends the process at once.
+	context.AfterFunc(ctx, stop)
 
 	cfg := config.Load(getenv)
 	if err := cfg.Validate(); err != nil {
@@ -79,7 +88,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	}
 	defer closeLog()
 	reg := metrics.New()
-	reg.Gauge("build_info", "The version of the binary. The value is always 1.", "service", "version").Set(1, name, logging.Version())
+	reg.Gauge("build_info", "The version of the binary. The value is always 1.", "service", "version").Set(1, name, buildVersion())
 	logger = metrics.CountLogs(logger, reg)
 
 	if err := start(ctx, name, cmd, env{cfg: cfg, logger: logger, reg: reg, stdout: stdout}); err != nil {
@@ -136,7 +145,7 @@ func newLogger(cfg config.Config, service string, stdout io.Writer) (*slog.Logge
 		closeLog = func() { _ = f.Close() }
 	}
 	logger := logging.New(stdout, cfg.LogLevel, format, copies...).With(
-		"service", service, "version", logging.Version(), "env", cfg.Env)
+		"service", service, "version", buildVersion(), "env", cfg.Env)
 	return logger, closeLog, nil
 }
 
@@ -178,44 +187,17 @@ func parseCommand(args []string) (string, command, error) {
 	}
 }
 
-// serve runs the HTTP server until ctx ends or the listener fails. Then it
-// drains the open requests.
+// serve runs the HTTP server until ctx ends or the listener fails.
 func serve(ctx context.Context, e env) error {
 	models, err := app.NewModels(e.cfg)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{
-		Addr:              e.cfg.Addr(),
-		Handler:           app.New(e.logger, e.cfg, e.pool, models, e.reg),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-	defer srv.Close()
-
-	ln, err := net.Listen("tcp", srv.Addr)
+	ln, err := net.Listen("tcp", e.cfg.Addr())
 	if err != nil {
 		return fmt.Errorf("listening: %w", err)
 	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ln) }()
-	e.logger.Info("server started", "addr", srv.Addr)
-
-	select {
-	case err := <-errCh:
-		return fmt.Errorf("listening and serving: %w", err)
-	case <-ctx.Done():
-		// The signal context is already canceled. Shutdown needs its own deadline.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("shutting down: %w", err)
-		}
-		e.logger.Info("server stopped")
-		return nil
-	}
+	return web.Serve(ctx, ln, app.New(e.logger, e.cfg, e.pool, models, e.reg), e.logger)
 }
 
 // addUser creates an account and prints a random temporary password once.

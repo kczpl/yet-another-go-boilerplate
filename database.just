@@ -1,6 +1,6 @@
 # Start the API, the worker, and PostgreSQL.
 compose:
-  docker compose up --build api worker postgres
+  VERSION="$(git rev-parse --short=12 HEAD 2>/dev/null || true)" docker compose up --build api worker postgres
 
 # Run the API on the host. Start PostgreSQL first. The host recipes use
 # ENVIRONMENT=development when .env and the shell do not set it, because

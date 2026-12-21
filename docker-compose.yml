@@ -1,6 +1,9 @@
 services:
   api:
-    build: .
+    build: &build
+      context: .
+      args:
+        VERSION: ${VERSION:-}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     environment:
@@ -34,7 +37,7 @@ services:
   # replicas with --scale worker=3: one replica is active, and the others
   # wait to take over. Add the keys that a job needs.
   worker:
-    build: .
+    build: *build
     command: ["worker"]
     environment:
       ENVIRONMENT: development

@@ -563,11 +563,10 @@ the `Jobs` function of each feature. It is the wiring point of the jobs, as
   `job_schedules` and `queue_batch_runs` are the only tables of the
   template queue code.
 - **Shutdown.** On SIGTERM, the worker stops opening batches and gives the
-  running handlers 10 s. Then it cancels their contexts. A batch with a
-  stopped handler stays open and comes back to the next active worker as
-  a whole. The stopped run does not count as a retry or as a run that did
-  not finish, so a deploy cannot send a message to the dead letter queue.
-  A failure before the stop in the same batch runs again too. The compose
+  running handlers 10 s. Then it cancels their contexts and finishes the
+  batch: a done message stays done, and only a stopped message returns to
+  the queue. The stopped run does not count as a retry, so a deploy cannot
+  send a message to the dead letter queue. The compose
   `stop_grace_period` of the worker is 15 s for this reason.
 
 To run a dead letter again, replay it. It goes back to its queue as a new
@@ -593,12 +592,12 @@ read the same consumer get the same batch. So only one worker is active:
   worker stops or its database session ends, the lock is free, and a
   waiting worker takes over.
 - An active worker that loses its lock connection stops its handlers at
-  once. Their batches stay open for the next active worker.
+  once. Their messages return to the queue.
 
 Keep these points in mind:
 
-- **Delivery is at least once.** A crash or a stop in the middle of a
-  batch delivers the whole batch again, also the messages that were done.
+- **Delivery is at least once.** A crash in the middle of a batch delivers
+  the whole batch again, also the messages that were done.
   Write each handler so that a second run is safe.
 - **More replicas give failover, not throughput.** The messages of one
   consumer run one after another in one process. To spread the load, give
@@ -619,8 +618,9 @@ Keep these points in mind:
 
 ### Operate the queue
 
-The worker has no metrics endpoint. PgQue has SQL functions for
-monitoring:
+The worker serves its metrics on `DEBUG_ADDR` (`just metrics 6061`):
+`queue_messages_total` counts the results. PgQue has SQL functions for the
+state of the queues:
 
 ```sql
 -- The queues: the time since the last tick and the new messages.

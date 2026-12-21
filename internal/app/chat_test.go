@@ -121,6 +121,59 @@ func TestChatModelFailure(t *testing.T) {
 	}
 }
 
+// stoppedModel ends each answer with a stop reason.
+type stoppedModel struct {
+	text   string
+	reason llm.StopReason
+}
+
+func (m stoppedModel) Stream(_ context.Context, _ llm.Request, onText func(string) error) (llm.Response, error) {
+	if m.text != "" {
+		if err := onText(m.text); err != nil {
+			return llm.Response{}, err
+		}
+	}
+	return llm.Response{Text: m.text, StopReason: m.reason}, nil
+}
+
+func TestChatTellsWhyAnAnswerIsNotComplete(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		model      stoppedModel
+		wantStream string
+		wantPage   []string
+	}{
+		{
+			"refusal", stoppedModel{reason: llm.StopRefusal},
+			"event: error\ndata: the model declined to answer\n\n",
+			[]string{"the model declined to answer"},
+		},
+		{
+			"token limit", stoppedModel{text: "half", reason: llm.StopMaxTokens},
+			"event: delta\ndata: half\n\nevent: error\ndata: the answer reached the length limit, so it is not complete\n\n",
+			[]string{"the answer reached the length limit", `aria-live="polite">half</div>`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newClientWithModels(t, app.Models{LLM: tt.model})
+			c.register("bob@example.com", "Bob", "s3cret-pass")
+
+			rec := c.ask("hello")
+			wantStatus(t, rec, http.StatusOK)
+			wantBody(t, rec, tt.wantStream)
+
+			rec = c.postForm("/chat", url.Values{"question": {"hello"}})
+			wantStatus(t, rec, http.StatusOK)
+			for _, want := range tt.wantPage {
+				wantContains(t, rec, want)
+			}
+		})
+	}
+}
+
 // slowModel answers only after wait.
 type slowModel struct {
 	wait time.Duration

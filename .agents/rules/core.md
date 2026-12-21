@@ -27,7 +27,7 @@ cmd/api/            main + run() + serve(); subcommands migrate, adduser,
                     no business logic
 migrations/         embedded SQL, append-only; new files are timestamp-prefixed;
                     *_install_pgque.sql is vendored PgQue
-internal/platform/  shared infrastructure: config, database, logging,
+internal/platform/  shared infrastructure: config, database, debug, logging,
                     metrics, web, queue, llm, systemone; one subpackage per provider API
                     (llm/anthropic, llm/chatcompletions, systemone/typesafe)
 internal/app/       composition — the only place that wires features:
@@ -366,8 +366,8 @@ for scheduled work.
   the payload, calls the service, and returns the error. The business
   rules stay in `service.go`. A handler does not log its error: the worker
   logs each result once.
-- **Idempotency.** Delivery is at least once. A crash, a deploy, or a lost
-  lock delivers the whole batch again, also its finished messages. Make a
+- **Idempotency.** Delivery is at least once. A crash delivers the whole
+  batch again, also its finished messages. Make a
   second run safe: check the state first, use an upsert, or send the
   message id as the idempotency key to an external service.
 - **Crashes.** PgQue counts a retry only when the worker sends the
@@ -418,9 +418,9 @@ for scheduled work.
   keep the sum of the pools of all API and worker replicas below
   `max_connections`.
 - **Shutdown.** SIGTERM stops new batches. The running handlers get 10 s;
-  then their contexts end. A batch with a stopped handler stays open and
-  comes back as a whole, and the stopped run does not count as a retry.
-  Give the worker container a stop grace period of at least 15 s.
+  then their contexts end. The batch finishes: a done message stays done,
+  and a stopped message returns to the queue at once. The stopped run does
+  not count as a retry. Give the worker container a stop grace period of at least 15 s.
 - **Upgrade.** Never edit the vendored migration. To upgrade PgQue, add a
   migration with the `sql/pgque.sql` of the new release (it upgrades in
   place) and update `docs/third-party.md`.

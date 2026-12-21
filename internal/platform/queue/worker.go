@@ -117,7 +117,7 @@ func NewWorker(db *pgxpool.Pool, logger *slog.Logger, reg *metrics.Registry) *Wo
 		db:     db,
 		logger: logger,
 		metrics: workerMetrics{
-			messages: reg.Counter("queue_messages_total", "Number of handled messages by queue, type, and outcome (done, retry, dead).", "queue", "type", "outcome"),
+			messages: reg.Counter("queue_messages_total", "Number of handled messages by queue, type, and outcome (done, stopped, retry, dead).", "queue", "type", "outcome"),
 			duration: reg.Histogram("queue_message_duration_seconds", "Duration of the handler runs by queue and type.", metrics.DurationBuckets(), "queue", "type"),
 		},
 		now:     time.Now,
@@ -193,9 +193,9 @@ func (w *Worker) Schedule(queue, typ string, every, offset time.Duration) {
 // active worker stops.
 //
 // When ctx ends, the consumers stop asking for batches, and the running
-// handlers get up to 10 seconds. After that their contexts end. A batch
-// with a stopped handler stays open and comes back to the next active
-// worker as a whole. The stopped run does not count.
+// handlers get up to 10 seconds. After that their contexts end. A stopped
+// message returns to the queue at once, and the stopped run does not count
+// as a retry. The done messages of the batch do not run again.
 //
 // Run returns an error when the worker has no consumer or a consumer has
 // no subscription. It retries a check that fails for another reason, for

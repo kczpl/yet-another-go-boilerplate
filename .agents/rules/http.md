@@ -18,7 +18,7 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 
 - `app.New(logger, cfg, pool, models, reg)` builds the complete handler: repositories →
   services → feature routes → middleware. Tests construct the exact same
-  handler as production. `cmd/api` adds only `http.Server` around it.
+  handler as production. `cmd/api` gives it to `web.Serve`.
 - Each feature exposes `Routes(mux, logger, deps...)` in its `http.go` and
   registers its own endpoints there. Registration composes the guard and
   the error adapter:
@@ -253,9 +253,9 @@ Progressive enhancement — every flow must work without JavaScript:
   the migrations first. An unknown subcommand is an error — never fall
   through to serving. Add a subcommand as one more case in
   `parseCommand`.
-- `http.Server` always sets `ReadHeaderTimeout`, `ReadTimeout`,
-  `WriteTimeout`, `IdleTimeout`. Graceful shutdown drains with its own
-  fresh 10s context.
+- `web.Serve` (`internal/platform/web/serve.go`) sets the timeouts of the
+  server and drains the open requests for 10 s after a signal. A second
+  signal ends the process at once.
 - Migrations run on startup (idempotent) under an advisory lock, so
   parallel replicas can boot safely.
 - `DEBUG_ADDR` starts a second listener with `/metrics`, pprof, and

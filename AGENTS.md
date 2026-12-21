@@ -126,28 +126,20 @@ a skill file when the table above points to it.
 
 ## Verify Before You Finish
 
-A task is done only when all these checks pass:
+A task is done only when `just fmt` and `just ci` pass. `just ci` runs
+`lint`, `types`, `complexity`, `build`, `test`, `budget`, and
+`vulncheck`. Run one of them alone while you work. core.md "Development
+Checks" tells how to fix each finding.
 
-1. `gofmt -l -w .`
-2. `just lint` — `just architecture`, `go vet`, `go fix -diff`, staticcheck, errcheck,
-   exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
-   and the gofmt check. Run `go fix ./...` to apply the modernizers.
-   core.md "Development Checks" tells how to fix each finding.
-3. `just types` — compiles the code and the tests without a database.
-4. `just complexity` — cognitive complexity must be 10 or less.
-5. `just test` — needs Docker. It starts `postgres-test` on port 5433.
-   When that port is busy, set `POSTGRES_TEST_PORT`. The tests run in a
-   random order; `just test -shuffle=<seed>` repeats a failed order.
-6. `just budget` — the performance budgets. Each value must stay below
-   its ceiling in `perf/budgets.json`. Put the report in the pull request
-   when a value changes.
+`just test` needs Docker: it starts `postgres-test` on port 5433. When
+that port is busy, set `POSTGRES_TEST_PORT`. The tests run
+in a random order; `just test -shuffle=<seed>` repeats a failed order. Put
+the budget report in the pull request when a value changes.
 
-`just ci` also builds the production binary and runs govulncheck. When a template, `style.css`, or an
-htmx flow changes, also check the page in a browser, in the light and the
-dark theme: httptest cannot see a CSP
-violation or a broken swap. When a check cannot run (for example, Docker
-is not available), report that. Never report a check that did not run as
-passed.
+When a template, `style.css`, or an htmx flow changes, also check the page
+in a browser, in the light and the dark theme: httptest cannot see a CSP
+violation or a broken swap. When a check cannot run, report that. Never
+report a check that did not run as passed.
 
 ## Comments
 
@@ -176,62 +168,8 @@ Request flow: `internal/app` (middleware + mux) → `internal/<feature>/http.go`
 Job flow: `cmd/api worker` → `app.NewWorker` → `internal/<feature>/jobs.go`
 → `service.go` → `repository.go` ← `postgres.go`
 
-Job life cycle: one message in a PgQue queue (the `pgque` schema). Only
-`internal/platform/queue` calls PgQue and writes `job_schedules` and
-`queue_batch_runs`.
-
-- A migration creates the queue of a feature and subscribes the consumer
-  `worker` (`pgque.create_queue`, `pgque.subscribe`).
-- `queue.Send` or a schedule slot calls `pgque.send`. One worker is
-  active (a session advisory lock); it calls `pgque.ticker()` each second.
-  A tick closes a batch.
-- Each consumer opens its next batch, runs the handler of each message
-  type in order, and finishes the batch in one transaction. One statement
-  reads the batch once and stores all failures: `pgque.event_retry_raw`
-  for a retry after a backoff, `pgque.event_dead` after `max_retries` or
-  for `queue.Permanent`. Then `pgque.ack` closes the batch.
-- SIGTERM gives the handlers 10 s. A batch with a stopped handler stays
-  open and comes back as a whole, without the cost of a retry. A lost lock
-  stops the handlers at once.
-- A batch that comes back open after a crash counts a run in
-  `queue_batch_runs`. After 3 such runs, the worker skips the handlers and
-  sends each message to the retry queue.
-- The maintenance (each 10 s) moves the due retries, rotates the event
-  tables, and deletes dead letters after 7 days.
-- A handler that ignores ctx blocks its consumer until the process exits.
-  A type without a handler retries and then goes to the dead letter queue.
-- The rules: core.md "Background Jobs" and database.md "Background Jobs".
-  Monitoring queries and limits: README "Operate the queue".
-
-```
-cmd/api/          main, run(), subcommands (migrate, adduser, worker), debug listener
-                  (/metrics, pprof, expvar)
-migrations/       embedded SQL, append-only; *_install_pgque.sql is vendored
-perf/             budgets.json (ceilings), baseline.json (accepted values)
-internal/
-  platform/       shared infrastructure; imports no feature
-    config/       Config, Load(getenv), Validate
-    debug/        private listener for metrics, pprof and expvar
-    database/     pgx pool + migrator
-    logging/      slog, the log schema, context-carried attributes, work stats
-    metrics/      counters, gauges, histograms; the Prometheus text format
-    queue/        jobs on PgQue: Send, Worker (Consumer, Handle, Schedule, Run),
-                  retries, dead letters, one active worker
-    llm/          text models: Provider, Router, Fake; anthropic/ (Claude,
-                  Bedrock), chatcompletions/ (Mistral, xAI, local servers);
-                  both on net/http
-    systemone/    System One models: Provider, Router, Fake; typesafe/
-    web/          templates, errors, middleware, rate limiter, SSE, assets
-                  (style.css, the Inter fonts, htmx)
-  app/            the only wiring point: newHandler (routes), NewWorker (jobs);
-                  models.go: model providers
-  auth/           sessions; knows users only as ids; jobs.go: hourly cleanup
-  user/           login + the /me dashboard
-  note/           list with keyset pages — copy it for a new feature
-  chat/           LLM example: streams the answer over SSE (no storage)
-  triage/         System One example: routes a message (no storage)
-  testdb/         a private, migrated database per test
-```
+core.md has the details: "Package Layout" and "Background Jobs". README
+"Operate the queue" has the monitoring queries.
 
 ## Commands
 

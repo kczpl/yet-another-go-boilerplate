@@ -19,9 +19,8 @@
 // holds a session advisory lock. The other workers wait and take over
 // when the active worker stops.
 //
-// Delivery is at least once: a crash or a stop in the middle of a batch
-// delivers the whole batch again. Write each handler so that a second run
-// is safe.
+// Delivery is at least once: a crash in the middle of a batch delivers the
+// whole batch again. Write each handler so that a second run is safe.
 package queue
 
 import (

@@ -3,7 +3,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /bin/app ./cmd/api
+# The logs and the metrics show VERSION. The context has no .git, so pass
+# --build-arg VERSION="$(git rev-parse --short=12 HEAD)".
+ARG VERSION
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /bin/app ./cmd/api
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /bin/app /app

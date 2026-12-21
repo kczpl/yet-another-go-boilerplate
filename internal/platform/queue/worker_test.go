@@ -3,8 +3,10 @@ package queue_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -243,16 +245,23 @@ func TestRunFinishesTheBatchOnShutdown(t *testing.T) {
 	runDue(t, after, 0)
 }
 
-func TestRunReturnsTheBatchAfterTheGracePeriod(t *testing.T) {
+// TestStopReturnsOnlyTheUnfinishedMessages stops the worker in the middle
+// of a batch, as a deploy does. The first message is done, the second is
+// running, and the third did not start.
+func TestStopReturnsOnlyTheUnfinishedMessages(t *testing.T) {
 	t.Parallel()
 	pool := newPool(t)
 	// A stopped run does not count as a retry, so even the last delivery
 	// returns to the queue.
 	exec(t, pool, "SELECT pgque.set_queue_config($1, 'max_retries', '0')", testQueue)
-	send(t, pool, "test.stuck", nil)
+	for _, typ := range []string{"test.done", "test.stuck", "test.waiting"} {
+		send(t, pool, typ, nil)
+	}
 	started := make(chan struct{})
 	w, c := newWorker(pool, io.Discard)
 	queue.SetShutdownGrace(w, 0)
+	c.Handle("test.done", time.Minute, noop)
+	c.Handle("test.waiting", time.Minute, noop)
 	c.Handle("test.stuck", time.Hour, func(ctx context.Context, _ queue.Message) error {
 		close(started)
 		<-ctx.Done()
@@ -262,20 +271,19 @@ func TestRunReturnsTheBatchAfterTheGracePeriod(t *testing.T) {
 	stop := runInBackground(t, w)
 	<-started
 	stop()
-	// The stopped run does not count toward the batch run limit.
-	if n := count(t, pool, "SELECT runs FROM queue_batch_runs"); n != -1 {
-		t.Errorf("stored runs = %d, want -1 until the next open", n)
-	}
 
-	var retriesSeen []int
+	var ran []string
 	after, c := newWorker(pool, io.Discard)
-	c.Handle("test.stuck", time.Minute, func(_ context.Context, msg queue.Message) error {
-		retriesSeen = append(retriesSeen, msg.Retries)
-		return nil
-	})
-	runDue(t, after, 1)
-	if len(retriesSeen) != 1 || retriesSeen[0] != 0 {
-		t.Errorf("retries seen = %v, want [0]", retriesSeen)
+	for _, typ := range []string{"test.done", "test.stuck", "test.waiting"} {
+		c.Handle(typ, time.Minute, func(_ context.Context, msg queue.Message) error {
+			ran = append(ran, fmt.Sprintf("%s#%d", msg.Type, msg.Retries))
+			return nil
+		})
+	}
+	runDue(t, after, 2)
+	slices.Sort(ran)
+	if want := []string{"test.stuck#0", "test.waiting#0"}; !slices.Equal(ran, want) {
+		t.Errorf("the next worker ran %q, want %q", ran, want)
 	}
 	if got := deadLetters(t, pool); len(got) != 0 {
 		t.Errorf("dead letters = %q, want none", got)
@@ -315,7 +323,7 @@ func TestLostLockStopsTheHandlers(t *testing.T) {
 		  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
 		queue.WorkerLockID)
 	<-stopped
-	// The worker takes the lock again and gets the open batch again.
+	// The worker takes the lock again and gets the message again.
 	if retries := <-again; retries != 0 {
 		t.Errorf("the second run saw %d retries, want 0", retries)
 	}

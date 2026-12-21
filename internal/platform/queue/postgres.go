@@ -78,16 +78,6 @@ func countRun(ctx context.Context, db querier, batchID int64) (int, error) {
 	return runs, err
 }
 
-// uncountRun takes 1 from the runs of a batch. A stopped batch then
-// keeps its count when the next open adds 1.
-func uncountRun(ctx context.Context, db querier, batchID int64) error {
-	_, err := db.Exec(ctx, `
-		INSERT INTO queue_batch_runs (batch_id, runs) VALUES (@batch_id, -1)
-		ON CONFLICT (batch_id) DO UPDATE SET runs = queue_batch_runs.runs - 1, updated_at = now()`,
-		pgx.NamedArgs{"batch_id": batchID})
-	return err
-}
-
 // purgeRuns deletes the run counts that did not change for keep. A
 // finished batch deletes its own count, so only the counts of batches that
 // a person closed by hand stay behind.
@@ -160,7 +150,8 @@ func finishBatch(ctx context.Context, db *pgxpool.Pool, queue, consumer string, 
 // many failures cannot finish in time.
 //
 // The statement copies the stored message, as pgque.nack does. A retry
-// adds 1 to the retry count of the message.
+// adds 1 to the retry count of the message. A stopped message keeps its
+// count and is due at once.
 func storeFailures(ctx context.Context, tx pgx.Tx, queue, consumer string, batchID int64, results []result) error {
 	if !slices.ContainsFunc(results, func(r result) bool { return r.err != nil }) {
 		return nil
@@ -177,15 +168,15 @@ func storeFailures(ctx context.Context, tx pgx.Tx, queue, consumer string, batch
 			THEN pgque.event_dead(@batch_id, e.ev_id, f.reason, e.ev_time, e.ev_txid::text::xid8,
 				e.ev_retry, e.ev_type, e.ev_data, e.ev_extra1, e.ev_extra2, e.ev_extra3, e.ev_extra4)
 			ELSE pgque.event_retry_raw(@queue, @consumer, now() + f.delay, e.ev_id, e.ev_time,
-				coalesce(e.ev_retry, 0) + 1, e.ev_type, e.ev_data,
+				f.retries, e.ev_type, e.ev_data,
 				e.ev_extra1, e.ev_extra2, e.ev_extra3, e.ev_extra4)
 		END
-		FROM unnest(@ids::bigint[], @delays::interval[], @reasons::text[], @dead::boolean[])
-			AS f (id, delay, reason, dead)
+		FROM unnest(@ids::bigint[], @retries::integer[], @delays::interval[], @reasons::text[], @dead::boolean[])
+			AS f (id, retries, delay, reason, dead)
 		JOIN pgque.get_batch_events(@batch_id) AS e ON e.ev_id = f.id`,
 		pgx.NamedArgs{
 			"queue": queue, "consumer": consumer, "batch_id": batchID,
-			"ids": f.ids, "delays": f.delays, "reasons": f.reasons, "dead": f.dead,
+			"ids": f.ids, "retries": f.retries, "delays": f.delays, "reasons": f.reasons, "dead": f.dead,
 		})
 	if err == nil && tag.RowsAffected() != int64(len(f.ids)) {
 		err = errors.New("a failed message is not in the batch")
@@ -197,6 +188,7 @@ func storeFailures(ctx context.Context, tx pgx.Tx, queue, consumer string, batch
 // column of the unnest in storeFailures.
 type failures struct {
 	ids     []int64
+	retries []int
 	delays  []time.Duration
 	reasons []string
 	dead    []bool
@@ -204,7 +196,8 @@ type failures struct {
 
 // collectFailures returns the failed messages of results and sets the
 // dead field of each. A message without retries left goes to the dead
-// letter queue, as in pgque.nack. A permanent error skips the retries.
+// letter queue, as in pgque.nack. A permanent error skips the retries. A
+// stop is not a failure of the message, so it does not use a retry.
 func collectFailures(results []result, maxRetries int) failures {
 	var f failures
 	for i := range results {
@@ -212,8 +205,13 @@ func collectFailures(results []result, maxRetries int) failures {
 		if r.err == nil {
 			continue
 		}
-		r.dead = isPermanent(r.err) || r.msg.Retries >= maxRetries
+		retries := r.msg.Retries
+		if !r.stopped {
+			r.dead = isPermanent(r.err) || retries >= maxRetries
+			retries++
+		}
 		f.ids = append(f.ids, r.msg.ID)
+		f.retries = append(f.retries, retries)
 		f.delays = append(f.delays, r.delay)
 		f.reasons = append(f.reasons, errorText(r.err))
 		f.dead = append(f.dead, r.dead)

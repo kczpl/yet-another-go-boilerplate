@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,7 +30,7 @@ type result struct {
 	queries int
 	dbTime  time.Duration
 	// stopped marks a message that the worker stopped or skipped at the
-	// end of the handler context.
+	// end of the handler context. It returns to the queue at once.
 	stopped bool
 	// dead marks a message that finishBatch sent to the dead letter queue.
 	dead bool
@@ -60,8 +59,9 @@ func (w *Worker) consume(ctx, handlerCtx context.Context, c *Consumer) {
 //
 // A batch that came back open too often, for example after crashes,
 // does not run its handlers again: each message goes to the retry queue.
-// When the worker stops a handler, the batch stays open, and the next
-// batch call delivers it again.
+// When the worker stops the handlers, the batch finishes too: the done
+// messages stay done, and only the other messages return to the queue. A
+// deploy then does not repeat a job that costs money.
 func (w *Worker) handleBatch(ctx, handlerCtx context.Context, c *Consumer) (int, bool, error) {
 	b, found, err := openBatch(ctx, w.db, c)
 	if err != nil || !found {
@@ -74,10 +74,6 @@ func (w *Worker) handleBatch(ctx, handlerCtx context.Context, c *Consumer) (int,
 		results = giveUp(b)
 	} else {
 		results = runAll(handlerCtx, c, b.msgs)
-	}
-	if slices.ContainsFunc(results, func(r result) bool { return r.stopped }) {
-		w.leaveOpen(handlerCtx, c, b)
-		return len(b.msgs), true, nil
 	}
 	// The result must reach the database also after handlerCtx ends.
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(handlerCtx), finishTimeout)
@@ -131,10 +127,13 @@ func runAll(ctx context.Context, c *Consumer, msgs []Message) []result {
 		r.err = runHandler(msgCtx, c, msg)
 		r.took = time.Since(start)
 		r.queries, r.dbTime = stats.Queries()
-		if r.err != nil {
+		switch {
+		case r.err == nil:
+		case ctx.Err() != nil:
 			// An error after the end of ctx comes from the stop, not from
 			// the message.
-			r.stopped = ctx.Err() != nil
+			r.stopped = true
+		default:
 			r.delay = backoff(msg.Retries)
 		}
 	}
@@ -152,19 +151,6 @@ func giveUp(b batch) []result {
 		}
 	}
 	return results
-}
-
-// leaveOpen leaves a stopped batch open for the next batch call. The
-// worker stopped the run, so the run does not count: leaveOpen takes back
-// the count that the next open adds.
-func (w *Worker) leaveOpen(ctx context.Context, c *Consumer, b batch) {
-	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
-	defer cancel()
-	if err := uncountRun(storeCtx, w.db, b.id); err != nil {
-		w.logger.Error("storing a stopped batch", "queue", c.queue, "batch_id", b.id, "error", err)
-	}
-	w.logger.Info("batch stopped; it returns to the queue",
-		"queue", c.queue, "consumer", c.name, "batch_id", b.id, "messages", len(b.msgs))
 }
 
 // messageContext adds the log attributes of msg to ctx.
@@ -204,6 +190,10 @@ func (w *Worker) logResult(ctx context.Context, c *Consumer, r result) {
 	case r.err == nil:
 		w.logger.InfoContext(ctx, "message done", "duration_ms", took,
 			"db_queries", r.queries, "db_ms", dbTime)
+	case r.stopped:
+		outcome = "stopped"
+		w.logger.InfoContext(ctx, "message stopped; it returns to the queue",
+			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime)
 	case r.dead:
 		outcome = "dead"
 		w.logger.ErrorContext(ctx, "message failed; it goes to the dead letter queue",

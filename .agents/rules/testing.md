@@ -130,7 +130,8 @@ pool := testdb.New(t) // private, fully migrated database; dropped on cleanup
   one worker is active and another worker takes over, a lost lock stops
   the handlers, the startup check retries, the maintenance rotates the
   tables and purges old dead letters, the logs omit the payload, and a
-  shutdown finishes the batch or returns it without the cost of a retry.
+  shutdown returns only the messages that are not done, without the cost
+  of a retry.
 - A feature with jobs tests the rules in `service_test.go` and the
   wiring through `app.NewWorker` and `RunDue` in
   `internal/app/worker_test.go`.

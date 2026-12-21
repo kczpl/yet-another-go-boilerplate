@@ -125,7 +125,7 @@ example `user_id`.
 | `db_query_errors_total`, `db_slow_queries_total` | counter | |
 | `db_pool_acquired_conns`, `db_pool_idle_conns`, `db_pool_total_conns`, `db_pool_max_conns` | gauge | |
 | `db_pool_empty_acquire_total`, `db_pool_empty_acquire_wait_seconds_total` | counter | |
-| `queue_messages_total` | counter | `queue`, `type`, `outcome` (`done`, `retry`, `dead`) |
+| `queue_messages_total` | counter | `queue`, `type`, `outcome` (`done`, `stopped`, `retry`, `dead`) |
 | `queue_message_duration_seconds` | histogram | `queue`, `type` |
 | `model_calls_total` | counter | `kind`, `model`, `outcome` |
 | `model_call_duration_seconds` | histogram | `kind`, `model` |
@@ -208,7 +208,8 @@ handler against a real database without the race detector. It seeds
 holds the accepted values. The run writes `perf/results.json` and
 `perf/report.md` (both gitignored). The report is a table with the
 baseline, the new value, the impact, the ceiling, and a mark:
-✅ within the ceiling, ⚠️ above the baseline by more than the tolerance,
+✅ within the ceiling, ⚠️ above the baseline by more than the tolerance
+(not for a latency, which depends on the machine),
 ❌ above the ceiling. A ❌ fails the run, and so does a value without a
 budget or a budget without a value.
 
