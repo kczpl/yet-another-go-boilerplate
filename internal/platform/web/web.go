@@ -5,11 +5,14 @@ package web
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io/fs"
 	"net/http"
+	"strings"
 )
 
 //go:embed layout.html
@@ -66,11 +69,38 @@ func IsHTMX(r *http.Request) bool {
 }
 
 // Static serves the embedded assets. Browsers must check each asset again
-// because the URLs do not contain a version.
+// because the URLs do not contain a version. The ETag makes the check
+// cheap: an asset that did not change gets a 304 without a body. An
+// embedded file has no modification time, so there is no other validator.
 func Static() http.Handler {
+	etag := staticETag()
 	files := http.FileServerFS(staticFS)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The file server lists the files of a directory.
+		if strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Cache-Control", "public, no-cache")
+		w.Header().Set("ETag", etag)
 		files.ServeHTTP(w, r)
 	})
+}
+
+// staticETag returns one ETag for all assets: a hash of their content. A
+// release that changes one asset makes a browser load all of them again.
+func staticETag() string {
+	hash := sha256.New()
+	err := fs.WalkDir(staticFS, "static", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := staticFS.ReadFile(path)
+		hash.Write(data)
+		return err
+	})
+	if err != nil {
+		panic(fmt.Sprintf("web: reading the embedded assets: %v", err))
+	}
+	return `"` + hex.EncodeToString(hash.Sum(nil)[:16]) + `"`
 }

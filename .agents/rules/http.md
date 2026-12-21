@@ -54,7 +54,8 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
   balancer stops traffic during an outage. `LogRequests` does not log the
   two probes. Static assets do not use the database. `web.Static()`
   sets `Cache-Control: public, no-cache` because asset URLs have no version.
-  A deploy does not clear a browser cache. PageHeaders sets `no-store` and
+  One ETag, a hash of all assets, makes the check of an unchanged asset a
+  304 without a body. PageHeaders sets `no-store` and
   `Vary: HX-Request, Accept` on dynamic responses, including auth redirects.
 - A rate limit wraps the handler inside the error adapter:
   `web.E(logger, limiter.Limit(handleLogin(...)))`. `newHandler` constructs
@@ -158,11 +159,14 @@ Progressive enhancement — every flow must work without JavaScript:
   not with `EventSource`. `EventSource` sends only GET, and the CSRF guard
   does not cover GET. A request that costs money or changes state stays a
   POST.
-- The chat events are `delta` (a part of the text), `done` (the stop
-  reason), and `error` (a safe message). The client adds text with
-  `append` or `textContent`, never with `innerHTML`.
-- Graceful shutdown waits 10 seconds. A longer stream ends with the
-  shutdown, and the client shows that the answer stopped early.
+- The chat events are `delta` (a part of the text), `done` (a complete
+  answer, with the stop reason), and `error` (a safe message). An answer
+  that the model refused or that reached its token limit ends with
+  `error`, so the user sees why it is empty or cut. The client adds text
+  with `append` or `textContent`, never with `innerHTML`.
+- `web.Serve` runs the HTTP server. At shutdown the open requests get 10
+  seconds. It then closes a longer stream, logs a WARN, and returns nil.
+  The client shows that the answer stopped early.
 
 ## Errors
 
