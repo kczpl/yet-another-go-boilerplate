@@ -21,7 +21,8 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
   database in `app.New` in `internal/app/database.go`.
 - Each feature exposes `Routes(mux, logger, deps...)` in its `http.go` and
   registers its own endpoints there. Registration composes the guard and
-  the error adapter:
+  the error adapter. Keep each literal pattern and its guards on one line
+  so `just routes` can show them. Use this form:
   `mux.Handle("GET /notes", auth.RequireIdentity(web.E(logger, handleNotes(svc))))`.
 - Use method+wildcard mux patterns (`"POST /notes/{id}/delete"`,
   `r.PathValue("id")`). `"GET /{$}"` matches exactly `/`. No router
@@ -76,16 +77,9 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 - One handler per endpoint. Handlers only: parse the form → call the
   service → map the result to a response. **No business logic in
   handlers.**
-- Every handler that reads a form starts with:
-
-  ```go
-  if err := r.ParseForm(); err != nil {
-      return web.BadRequest("invalid form data")
-  }
-  ```
-
-  An oversized body (the `MaxBytesHandler` cap) surfaces here as a clean
-  400.
+- Call `web.ParseForm(r)` before you read any form fields. Return its
+  error directly. Malformed data and oversized forms return HTTP 400.
+  Use `r.PostFormValue` for submitted values.
 - Read the user with `auth.IdentityFromContext(ctx)` — never from cookies
   or headers directly. Behind `RequireIdentity` the identity always exists.
 - Page-data structs live next to their handlers and embed `web.Page`.
@@ -103,15 +97,13 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 
 Progressive enhancement — every flow must work without JavaScript:
 
-- Check `web.IsHTMX(r)` (the `HX-Request` header) to pick the response kind.
-- htmx request → `return web.RenderFragment(w, status, tmpl, "notes-section",
-  data)` with the page's single swap-target section (`#profile-section`,
-  `#notes-section`, `#chat-section`, `#triage-section`), whole, on
-  success **and** on validation errors.
-- Plain request, success → redirect (PRG): `http.Redirect(w, r, "/me?saved=1",
-  http.StatusSeeOther); return nil`. Plain request, validation error →
-  `return web.RenderPage(w, http.StatusUnprocessableEntity, tmpl, data)`
-  with the submitted values kept.
+- Use `web.RenderSection(w, r, status, tmpl, "notes-section", data)`
+  for a page with a swap target. It sends the whole section for htmx
+  and the full page for a plain request. Preserve submitted values and
+  return 422 on validation failure.
+- After a successful write, redirect plain requests with 303. Return
+  the updated section for htmx. Use `web.IsHTMX` only when the handler
+  needs a different action, such as a redirect or an extra read.
 - Cross-feature composition happens in the browser, never through Go
   imports: a page embeds another feature's section with
   `hx-get="/other" hx-trigger="load" hx-swap="outerHTML"` and a fallback

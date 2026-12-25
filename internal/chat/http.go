@@ -14,12 +14,9 @@ import (
 //go:embed templates/*.html
 var templatesFS embed.FS
 
-// chatTmpl holds the page template. The package parses it at startup and
-// does not change it.
 var chatTmpl = web.MustPage(templatesFS, "templates/chat.html")
 
-// Routes registers every endpoint of the feature. Each question is a paid
-// model call, so limiter wraps the question endpoint.
+// Routes registers the chat page and limits questions per client.
 func Routes(mux *http.ServeMux, logger *slog.Logger, svc *Service, limiter *web.RateLimiter) {
 	mux.Handle("GET /chat", auth.RequireIdentity(web.E(logger, handleChat(svc))))
 	mux.Handle("POST /chat", auth.RequireIdentity(web.E(logger, limiter.Limit(handleAsk(svc)))))
@@ -33,11 +30,9 @@ type chatData struct {
 	Error    string
 }
 
-// handleChat shows the chat section for htmx (the dashboard embeds it)
-// and the full page for all other clients.
 func handleChat(svc *Service) web.HandlerE {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		return renderChat(w, r, http.StatusOK, chatData{
+		return web.RenderSection(w, r, http.StatusOK, chatTmpl, "chat-section", chatData{
 			Title:    "Chat",
 			LoggedIn: true,
 			Model:    svc.Model(),
@@ -45,13 +40,10 @@ func handleChat(svc *Service) web.HandlerE {
 	}
 }
 
-// handleAsk answers a question. static/app.js asks for an event stream
-// and gets the answer in parts. A plain form post gets the full page with
-// the complete answer.
 func handleAsk(svc *Service) web.HandlerE {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if err := r.ParseForm(); err != nil {
-			return web.BadRequest("invalid form data")
+		if err := web.ParseForm(r); err != nil {
+			return err
 		}
 		question := r.PostFormValue("question")
 		if web.WantsEventStream(r) {
@@ -102,9 +94,7 @@ func stopNotice(reason llm.StopReason) string {
 	return ""
 }
 
-// renderAnswer waits for the complete answer and renders the full page.
-// The page is the result of the post, like a search result. There is no
-// stored change, so there is no redirect.
+// A redirect would lose the answer because the service does not store it.
 func renderAnswer(w http.ResponseWriter, r *http.Request, svc *Service, question string) error {
 	// The model can answer after http.Server.WriteTimeout. Without this
 	// call, the server then drops the page of a paid answer.
@@ -120,21 +110,12 @@ func renderAnswer(w http.ResponseWriter, r *http.Request, svc *Service, question
 	resp, err := svc.Answer(r.Context(), question)
 	if vErr, ok := errors.AsType[ValidationError](err); ok {
 		data.Error = vErr.Error()
-		return renderChat(w, r, http.StatusUnprocessableEntity, data)
+		return web.RenderSection(w, r, http.StatusUnprocessableEntity, chatTmpl, "chat-section", data)
 	}
 	if err != nil {
 		return err
 	}
 	data.Answer = resp.Text
 	data.Error = stopNotice(resp.StopReason)
-	return renderChat(w, r, http.StatusOK, data)
-}
-
-// renderChat writes the chat section for htmx and the full page for all
-// other clients.
-func renderChat(w http.ResponseWriter, r *http.Request, status int, data chatData) error {
-	if web.IsHTMX(r) {
-		return web.RenderFragment(w, status, chatTmpl, "chat-section", data)
-	}
-	return web.RenderPage(w, status, chatTmpl, data)
+	return web.RenderSection(w, r, http.StatusOK, chatTmpl, "chat-section", data)
 }

@@ -56,7 +56,10 @@ purpose.
   code you control. Never expose Register as an open endpoint.
 - There is no reset page. `cmd/api resetpassword <email>` sets a new
   password and ends all sessions of the user (`internal/app/accounts.go`).
-  A new way to change a password must also call `auth.Service.EndAll`.
+  Use `user.Repository.UpdatePasswordAndRevokeSessions` for every reset.
+  Commit both writes in one transaction. Print the result only after
+  commit. Report an output failure without the generated password. The
+  account change persists, so the operator must reset the password again.
 - Both commands generate the password with `crypto/rand` and print it once
   to stdout. Never log a password; never accept one as a CLI argument
   (shell history).
@@ -64,7 +67,7 @@ purpose.
 ## Input and Output
 
 - Bind external values as SQL parameters in each database adapter.
-- Every handler that reads form fields calls `r.ParseForm()` first and
+- Every handler that reads form fields calls `web.ParseForm(r)` first and
   returns `web.BadRequest` on failure. This is where the body cap surfaces
   for form input. Handlers that use only the path need not parse a form.
 - Reject invalid UTF-8 and NUL in text sent to storage.
@@ -181,7 +184,7 @@ purpose.
   adapters return only the status code, and an error event of a stream
   becomes a fixed message. Never log keys. Do not log prompts, states, or
   answers: they can hold private text.
-- URLs such as `LOCAL_LLM_URL` can hold a password. A config error does not repeat the
+- URLs such as `LOCAL_LLM_URL` and `DATABASE_URL` can hold a password. A config error does not repeat the
   URL.
 - Keep secrets and user text out of job payloads, errors and logs.
 
@@ -204,5 +207,9 @@ them before you expose the app publicly:
   tokens per day), and set a spend limit at each provider. Set
   `LLM_MODEL` and `SYSTEMONE_MODEL` to real models, or remove
   `internal/chat` and `internal/triage`.
+- Protect database files, backups and secrets. Test a restore. Follow
+  the branch [database rules](database.md) for access and migrations.
+  Keep debug listeners private. Scrape metrics locally. Monitor job
+  failures and queue age. See [jobs](jobs.md) for worker deployment.
 - Check the production guide and deployment rules of the selected
   application branch before release.

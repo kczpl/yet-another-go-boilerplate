@@ -16,10 +16,11 @@ main=$(revision main)
 core=()
 while IFS= read -r -d '' file; do
   case $file in
+    .agents/rules/database.md) continue ;;
     internal/platform/config/config.go|internal/platform/config/config_test.go|internal/app/driver_test.go) continue ;;
   esac
   core+=("$file")
-done < <(git ls-tree -rz --name-only "$main" -- internal .agents/skills .agents/rules/style.md \
+done < <(git ls-tree -rz --name-only "$main" -- internal AGENTS.md .agents/skills .agents/rules \
   justfile .tool-versions tools.mod tools.sum maintenance .gitattributes docs/third-party/inter)
 (( ${#core[@]} > 0 ))
 

@@ -11,7 +11,6 @@ import (
 // migrations/0003_create_notes.sql.
 const maxTextLength = 10000
 
-// pageSize is the number of notes on one page.
 const pageSize = 20
 
 // Service keeps the business rules. Every method takes the owner's userID.

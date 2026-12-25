@@ -1,6 +1,4 @@
-// Package user owns accounts: credentials, login, and the /me profile.
-// This file keeps the types and the errors. See package note for the file
-// layout of a feature.
+// Package user manages accounts, credentials and profiles.
 package user
 
 import (
@@ -20,7 +18,6 @@ var (
 // users, so handlers render it directly in forms.
 type ValidationError string
 
-// Error implements the error interface.
 func (e ValidationError) Error() string { return string(e) }
 
 // User is one row in the users table. The id is a UUIDv7 string.

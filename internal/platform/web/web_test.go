@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -33,6 +34,29 @@ func TestStaticRevalidatesWithAnETag(t *testing.T) {
 	for _, path := range []string{"/static/", "/static/fonts/", "/static/missing.js"} {
 		if rec := get(path, ""); rec.Code != http.StatusNotFound || rec.Header().Get("ETag") != "" {
 			t.Errorf("%s: status %d, ETag %q, want 404 without an ETag", path, rec.Code, rec.Header().Get("ETag"))
+		}
+	}
+}
+
+func TestRenderSection(t *testing.T) {
+	t.Parallel()
+	page := template.Must(template.New("layout.html").Parse("page {{template \"section\" .}}{{define \"section\"}}{{.}}{{end}}"))
+	for _, tt := range []struct {
+		hx, want string
+	}{
+		{"", "page &lt;value&gt;"},
+		{"true", "&lt;value&gt;"},
+	} {
+		for _, status := range []int{http.StatusOK, http.StatusUnprocessableEntity} {
+			r := httptest.NewRequestWithContext(t.Context(), "POST", "/", nil)
+			r.Header.Set("HX-Request", tt.hx)
+			w := httptest.NewRecorder()
+			if err := web.RenderSection(w, r, status, page, "section", "<value>"); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != status || w.Body.String() != tt.want {
+				t.Errorf("HX-Request %q: got %d %q, want %d %q", tt.hx, w.Code, w.Body, status, tt.want)
+			}
 		}
 	}
 }

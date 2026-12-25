@@ -10,6 +10,8 @@ paths:
 - Define a small repository interface in the feature that needs it.
   Pass the context first. Keep driver types, SQL and transactions out of
   the core. Translate database errors into feature errors at the adapter.
+- Implement `UpdatePasswordAndRevokeSessions` as a single transaction.
+  A failure to revoke sessions must leave the old password intact.
 - Use canonical lowercase UUIDv7 strings for resource IDs in Go. Check
   the version and variant. Reject malformed IDs and cursors at the HTTP
   boundary. Store a session token only as its hash.

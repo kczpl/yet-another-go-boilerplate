@@ -10,7 +10,7 @@ paths:
 The core defines the log schema and metrics for both applications. The
 application branches also measure performance and database activity.
 
-- **Logs.** One JSON line per event, with one schema. Each request, each
+- **Logs.** One JSON line per event, with one schema. Each non-probe request, each
   job message, and each model call writes one summary record.
 - **Metrics.** Counters, gauges, and histograms in the Prometheus text
   format at `/metrics` on the debug listener.
@@ -23,10 +23,11 @@ metrics client, or an OpenTelemetry SDK.
 ## Three Rules
 
 1. **An error is never silent.** Return each error to a boundary that logs
-   it: `web.RespondError` for a request, the worker for a job message.
+   it. Use `web.RespondError` for a request, the worker for a job and
+   `run` for a command. An outcome summary must not repeat the error.
    A goroutine without a caller logs its own error at ERROR. Never drop
    an error with `_ =` unless a later call returns it or the error has no
-   use (see core.md "Development Checks").
+   use (see [development checks](core.md#development-checks)).
 2. **Measure, do not guess.** Each summary record has its duration and its
    database queries. Find a slow part in the records and the metrics
    before you change code.
@@ -54,7 +55,7 @@ The context adds these keys when they exist:
 |---|---|
 | `request_id` | `web.LogRequests`; also the `X-Request-ID` response header |
 | `user_id` | `auth.LoadIdentity` |
-| `queue`, `consumer`, `message_id`, `message_type`, `message_retries` | the queue worker |
+| `message_id`, `message_type`, `message_retries` | the queue worker |
 
 The summary records:
 
@@ -64,11 +65,12 @@ The summary records:
 | `slow request` | WARN | the same keys; the request took 1 s or more (not an event stream) |
 | `request error` | ERROR | `method`, `path`, `status`, `error`; a 5xx or an error with an internal cause |
 | `message done` | INFO | `duration_ms`, `db_queries`, `db_ms` |
+| `message stopped; it returns to the queue` | INFO | `duration_ms`, `db_queries`, `db_ms` |
 | `message failed; it will retry` | WARN | `duration_ms`, `db_queries`, `db_ms`, `error`, `retry_in_ms` |
 | `message failed; it goes to the dead letter queue` | ERROR | `duration_ms`, `db_queries`, `db_ms`, `error` |
 | `model call` | INFO | `kind`, `model`, `outcome`, `duration_ms`, `input_tokens`, `output_tokens`, and `first_text_ms` + `stop_reason` (LLM) or `model_version` + `questions` (System One) |
 | `process failed` | ERROR | `error` for a command or a server failure after the logger starts |
-| `slow query` | WARN | `sql`, `duration_ms`, `rows`, `failed`; the query took 100 ms or more |
+| `slow query` | WARN | `sql`, `duration_ms`, `failed` and PostgreSQL `rows` at 100 ms or more |
 | `query` | DEBUG | the same keys, for each query |
 
 - `route` is the pattern of the mux, for example `POST /notes/{id}/delete`.
@@ -77,7 +79,11 @@ The summary records:
 - `db_queries` and `db_ms` count the queries of one request or one
   message. A high count shows an N+1 problem. A large `db_ms` shows that
   the database caused the delay.
-- `outcome` of a model call is `ok`, `error`, or `canceled`.
+- `outcome` of a model call is `ok`, `timeout` for a deadline,
+  `canceled` for cancellation, or `error` for other failures.
+  `internal/app/observe.go` measures each call once, including partial
+  token usage. The duration histogram adds 15, 30, 60, 90 and 120 s to
+  the default buckets. HTTP and database bounds stay independent.
 
 ### Write a Record
 
@@ -123,8 +129,8 @@ loopback only.
 | `db_query_errors_total`, `db_slow_queries_total` | counter | |
 | `db_pool_acquired_conns`, `db_pool_idle_conns`, `db_pool_total_conns`, `db_pool_max_conns` | gauge | |
 | `db_pool_empty_acquire_total`, `db_pool_empty_acquire_wait_seconds_total` | counter | |
-| `queue_messages_total` | counter | `queue`, `type`, `outcome` (`done`, `retry`, `dead`) |
-| `queue_message_duration_seconds` | histogram | `queue`, `type` |
+| `queue_messages_total` | counter | `type`, `outcome` (`done`, `stopped`, `retry`, `dead`) |
+| `queue_message_duration_seconds` | histogram | `type` |
 | `model_calls_total` | counter | `kind`, `model`, `outcome` |
 | `model_call_duration_seconds` | histogram | `kind`, `model` |
 | `model_tokens_total` | counter | `model`, `direction` |
@@ -160,8 +166,22 @@ number of time series independent of unexpected values in the queue.
 
 ## Debug a Problem
 
-Run `just test -run TestAnonymousRoutes` on the core for the public HTTP
-paths. On an application branch, use `just activity`, `just errors`,
-`just trace <id>`, `just slow` and `just metrics`. Read the application
-rules for queue metrics and performance budgets. Run `just budget` on
-both applications after a change to a hot path.
+Use `just routes` to find the pattern. Run `just test -run TestAnonymousRoutes`
+for the public HTTP paths. In an application use `just activity` for a
+summary by route. Correlate `just errors` and `just slow` with
+`just trace <id>`. Compare total time, query time and model calls.
+Inspect `just metrics` for the API. The PostgreSQL worker has its own
+listener (`just metrics 6061`). SQLite shares the API registry.
+
+## Performance budgets
+
+- Run `just budget` alone on each application. `TestPerformanceBudgets`
+  uses the real database and handler outside the race detector. Each
+  request must return 200 and emit one summary with query statistics.
+- Compare `perf/report.md` with `perf/baseline.json`. Check latency,
+  allocations, queries per request, database time, heap, binary and
+  asset sizes. Investigate every warning and error. Add a scenario for
+  each new hot path.
+- Fix regressions before you accept a result. For a deliberate change
+  run `just budget-accept` and include the report and reason in review.
+  Keep query ceilings tight. Never raise a ceiling to silence a failure.

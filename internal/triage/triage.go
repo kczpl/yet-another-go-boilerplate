@@ -1,10 +1,5 @@
-// Package triage is the example System One feature. A user pastes a
-// support message. A System One model picks the queue of the message and
-// tells how probable it is that the message is urgent. The service turns
-// the probabilities into a decision. When the model is not sure, a person
-// must review the message.
-//
-// The feature needs a repository only if it stores decisions.
+// Package triage classifies support messages with a System One model.
+// A person reviews decisions with low confidence.
 package triage
 
 import "errors"
@@ -17,7 +12,6 @@ var ErrInvalidAnswer = errors.New("the model returned an invalid answer")
 // users, so handlers render it directly in forms.
 type ValidationError string
 
-// Error implements the error interface.
 func (e ValidationError) Error() string { return string(e) }
 
 // Queue names the team that handles a message.

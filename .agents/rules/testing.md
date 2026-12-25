@@ -7,18 +7,30 @@ paths:
 
 # Testing rules
 
-- Use standard Go tests and t.Parallel when tests share no mutable state.
-  Use t.Context for work that must stop with the test. Avoid sleeps.
-- Run the shared HTTP handler with httptest. Exercise anonymous routes
-  without repositories. For invalid input verify that validation stops
-  the request before a database call.
-- Use the fake model providers or an httptest server. Never call a live
-  model. Test redaction, cancellation, error paths and stream limits.
-- On the application branches use a private migrated database per test.
-  Never mock the database. Test the same user flows in each application.
-  Keep adapter-specific SQL and constraint tests on their own branch.
-- Run `just fmt` and `just ci`. Reproduce a failed shuffle with
-  `just test -shuffle=<seed>`. For HTML, CSS and htmx changes also test
-  the running application in a browser in both themes.
-- After a shared change run the checks on both applications, including
-  the performance budgets. Keep all security and architecture checks.
+Test the behavior at the smallest level that can expose a failure. Add a
+regression test with each fix. Use the same public contract on both
+application branches. Keep setup local and failures easy to diagnose.
+
+| Behavior | Test boundary |
+|---|---|
+| Validation, decisions and limits | Table tests in the feature. Use an unset dependency when the call must stop before any I/O. |
+| Provider protocol and cancellation | Fake providers or `httptest.Server`. Never call a live model. Check redaction and stream limits. |
+| Routes, middleware and error pages | `httptest` with `newHandler` in `internal/app`. Leave repositories unset for anonymous paths. |
+| Ownership, constraints and transactions | The real adapter with a private migrated database from `testdb.New(t)`. Never mock the database. |
+| Authenticated workflows and commands | `app.New` and the real services in `internal/app` on each application branch. |
+| Logs and metrics | Inspect structured fields, counts and labels. Test failures and the absence of private data. |
+
+- For each protected route extend `TestProtectedRoutesWithoutSession`
+  for browser and htmx requests. Check redirects, headers and status.
+  Cover plain forms, htmx swaps, invalid input and foreign IDs. Validation
+  must prevent the write. A form may need a read to render its page.
+- Check transactions with a real failure after the first write. Verify
+  all prior data remains intact. Test constraints with direct invalid
+  writes. Keep adapter-specific setup in the driver test file.
+- Use standard Go tests and `t.Parallel` for independent cases.
+  Use `t.Context` and `t.Cleanup`. Prefer synchronization or
+  `testing/synctest` to delays. Use `t.Setenv` only in serial tests.
+- Run `just fmt` and `just ci`. Reproduce a race suite shuffle with
+  `just test -shuffle=<seed>`. Retain all security checks. Applications
+  also run [performance budgets](observability.md). For UI changes test
+  the complete application in both themes with and without JavaScript.
