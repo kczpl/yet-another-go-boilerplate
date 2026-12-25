@@ -1,10 +1,4 @@
-// Package note is the example feature. Copy this package to start a new
-// feature.
-//
-// The file layout is fixed. This file keeps the types and the errors.
-// service.go keeps the business rules. repository.go defines the storage
-// interface. The repository holds the SQL. http.go registers the routes and
-// the handlers. templates/ keeps the HTML.
+// Package note manages private notes and lists them in reverse time order.
 package note
 
 import (
@@ -20,7 +14,6 @@ var ErrNotFound = errors.New("note not found")
 // users, so handlers render it directly in forms.
 type ValidationError string
 
-// Error implements the error interface.
 func (e ValidationError) Error() string { return string(e) }
 
 // Note is one row in the notes table.

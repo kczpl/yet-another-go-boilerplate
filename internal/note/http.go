@@ -18,17 +18,13 @@ import (
 //go:embed templates/*.html
 var templatesFS embed.FS
 
-// notesTmpl holds the page template. The package parses it at startup
-// and does not change it.
 var notesTmpl = web.MustPage(templatesFS, "templates/notes.html")
 
-// Routes registers every endpoint of the feature. Add new routes here and
-// wrap them with auth.RequireIdentity.
+// Routes registers the note list and its forms.
 func Routes(mux *http.ServeMux, logger *slog.Logger, svc *Service) {
 	mux.Handle("GET /notes", auth.RequireIdentity(web.E(logger, handleNotes(svc))))
 	mux.Handle("POST /notes", auth.RequireIdentity(web.E(logger, handleNoteAdd(svc))))
-	// Delete is a POST, not a DELETE: a plain HTML form can only send GET
-	// and POST, and every flow must work without JavaScript.
+	// A plain HTML form needs POST to delete a note.
 	mux.Handle("POST /notes/{id}/delete", auth.RequireIdentity(web.E(logger, handleNoteDelete(svc))))
 }
 
@@ -58,17 +54,14 @@ func handleNotes(svc *Service) web.HandlerE {
 		if err != nil {
 			return err
 		}
-		// htmx (the /me dashboard embed) gets the bare fragment. Browsers
-		// get the full page.
-		return renderNotes(w, r, http.StatusOK, data)
+		return web.RenderSection(w, r, http.StatusOK, notesTmpl, "notes-section", data)
 	}
 }
 
 func handleNoteAdd(svc *Service) web.HandlerE {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		// A malformed or too-large body is a client fault, not a 500.
-		if err := r.ParseForm(); err != nil {
-			return web.BadRequest("invalid form data")
+		if err := web.ParseForm(r); err != nil {
+			return err
 		}
 		identity, _ := auth.IdentityFromContext(r.Context())
 		form := noteForm{Text: r.PostFormValue("text")}
@@ -81,7 +74,7 @@ func handleNoteAdd(svc *Service) web.HandlerE {
 			}
 			data.Form = form
 			data.Error = vErr.Error()
-			return renderNotes(w, r, http.StatusUnprocessableEntity, data)
+			return web.RenderSection(w, r, http.StatusUnprocessableEntity, notesTmpl, "notes-section", data)
 		}
 		if err != nil {
 			return err
@@ -93,20 +86,17 @@ func handleNoteAdd(svc *Service) web.HandlerE {
 
 func handleNoteDelete(svc *Service) web.HandlerE {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if err := r.ParseForm(); err != nil {
-			return web.BadRequest("invalid form data")
+		if err := web.ParseForm(r); err != nil {
+			return err
 		}
-		// The form sends the cursor of its page, so the user stays on
-		// that page.
 		after, err := parseCursor(r.PostFormValue("after"))
 		if err != nil {
 			return web.BadRequest("invalid page cursor")
 		}
 		identity, _ := auth.IdentityFromContext(r.Context())
 
-		// A malformed id is an unknown note. It never reaches the
-		// database. ErrNotFound is not an error here: a repeated delete shows
-		// the same page again (idempotent UX).
+		// A repeated delete must show the same page.
+		// Treat invalid and foreign IDs as absent.
 		if id := r.PathValue("id"); isUUIDv7(id) {
 			err := svc.Delete(r.Context(), identity.UserID, id)
 			if err != nil && !errors.Is(err, ErrNotFound) {
@@ -117,8 +107,6 @@ func handleNoteDelete(svc *Service) web.HandlerE {
 	}
 }
 
-// loadNotes builds the page data for the page of userID's notes that
-// starts after the cursor.
 func loadNotes(ctx context.Context, svc *Service, userID string, after Cursor) (notesData, error) {
 	notes, next, err := svc.List(ctx, userID, after)
 	if err != nil {
@@ -133,18 +121,7 @@ func loadNotes(ctx context.Context, svc *Service, userID string, after Cursor) (
 	}, nil
 }
 
-// renderNotes writes the notes section for htmx and the full page for
-// all other clients.
-func renderNotes(w http.ResponseWriter, r *http.Request, status int, data notesData) error {
-	if web.IsHTMX(r) {
-		return web.RenderFragment(w, status, notesTmpl, "notes-section", data)
-	}
-	return web.RenderPage(w, status, notesTmpl, data)
-}
-
-// notesChanged answers a successful change. htmx gets the new notes
-// section. A plain browser gets a redirect to the same page (PRG), so the
-// flow works without JavaScript.
+// Read the updated list only for htmx. A browser follows the redirect.
 func notesChanged(w http.ResponseWriter, r *http.Request, svc *Service, userID string, after Cursor) error {
 	if !web.IsHTMX(r) {
 		target := "/notes"
@@ -158,7 +135,7 @@ func notesChanged(w http.ResponseWriter, r *http.Request, svc *Service, userID s
 	if err != nil {
 		return err
 	}
-	return renderNotes(w, r, http.StatusOK, data)
+	return web.RenderSection(w, r, http.StatusOK, notesTmpl, "notes-section", data)
 }
 
 // formatCursor encodes c for a URL as <created_at>_<id>. The time keeps
@@ -170,9 +147,6 @@ func formatCursor(c Cursor) string {
 	return c.CreatedAt.UTC().Format(time.RFC3339Nano) + "_" + c.ID
 }
 
-// parseCursor decodes the output of formatCursor. An empty s is the start
-// of the list. A client can send any text, so parseCursor also validates
-// the id and the time.
 func parseCursor(s string) (Cursor, error) {
 	if s == "" {
 		return Cursor{}, nil

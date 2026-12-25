@@ -13,20 +13,12 @@ import (
 //go:embed templates/*.html
 var templatesFS embed.FS
 
-// One immutable template set per page, parsed at startup. MustPage panics
-// on a bad template, so it fails at startup, never on the first request.
 var (
 	loginTmpl = web.MustPage(templatesFS, "templates/login.html")
 	meTmpl    = web.MustPage(templatesFS, "templates/me.html")
 )
 
-// Routes registers every endpoint of the feature. Login lives here, not in
-// auth, because it needs Service. There is no register page — create
-// accounts with Service.Register from code you control.
-//
-// loginLimiter caps the login attempts of each client. Without it, the
-// endpoint permits brute force, and each attempt costs a full password
-// hash.
+// Routes registers the login and profile pages.
 func Routes(mux *http.ServeMux, logger *slog.Logger, svc *Service, sessions *auth.Service, loginLimiter *web.RateLimiter) {
 	mux.Handle("GET /{$}", web.E(logger, handleHome()))
 	mux.Handle("GET /login", web.E(logger, handleLoginPage()))
@@ -79,9 +71,8 @@ func handleLoginPage() web.HandlerE {
 
 func handleLogin(svc *Service, sessions *auth.Service) web.HandlerE {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		// A malformed or too-large body is a client fault, not a 500.
-		if err := r.ParseForm(); err != nil {
-			return web.BadRequest("invalid form data")
+		if err := web.ParseForm(r); err != nil {
+			return err
 		}
 		email := r.PostFormValue("email")
 
@@ -116,17 +107,15 @@ func handleMe(svc *Service) web.HandlerE {
 			LoggedIn: true,
 			User:     u,
 			Form:     profileForm{Email: u.Email, Name: u.Name},
-			// The PRG flash: the no-JS update redirects to /me?saved=1.
-			Saved: r.URL.Query().Get("saved") == "1",
+			Saved:    r.URL.Query().Get("saved") == "1",
 		})
 	}
 }
 
 func handleMeUpdate(svc *Service) web.HandlerE {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		// A malformed or too-large body is a client fault, not a 500.
-		if err := r.ParseForm(); err != nil {
-			return web.BadRequest("invalid form data")
+		if err := web.ParseForm(r); err != nil {
+			return err
 		}
 		identity, _ := auth.IdentityFromContext(r.Context())
 		form := profileForm{
@@ -140,7 +129,7 @@ func handleMeUpdate(svc *Service) web.HandlerE {
 			if !ok {
 				return err
 			}
-			// Re-render with the current user, but keep the submitted form values.
+			// Keep the submitted values separate from the current profile.
 			current, getErr := svc.Get(r.Context(), identity.UserID)
 			if getErr != nil {
 				return getErr
@@ -166,14 +155,11 @@ func handleMeUpdate(svc *Service) web.HandlerE {
 }
 
 func respondProfile(w http.ResponseWriter, r *http.Request, status int, data meData) error {
-	if web.IsHTMX(r) {
-		return web.RenderFragment(w, status, meTmpl, "profile-section", data)
-	}
-	if status == http.StatusOK {
+	if status == http.StatusOK && !web.IsHTMX(r) {
 		http.Redirect(w, r, "/me?saved=1", http.StatusSeeOther)
 		return nil
 	}
-	return web.RenderPage(w, status, meTmpl, data)
+	return web.RenderSection(w, r, status, meTmpl, "profile-section", data)
 }
 
 // formError maps service errors to a message that is safe to show in the

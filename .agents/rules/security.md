@@ -23,8 +23,7 @@ purpose.
 - The database stores only the SHA-256 hash of a token. Never store or
   log a raw token. A database leak must not let an attacker hijack a
   session.
-- SQL enforces expiry (`expires_at > strftime(...)` in the session query,
-  `internal/auth/sqlite.go`). Do not check expiry in Go alone.
+- Each adapter must reject expired sessions in SQL.
 - The cookie flags are fixed. Outside development the cookie is
   `__Host-session_id` with `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`,
   and no `Domain`. The browser then refuses the cookie over plain HTTP and
@@ -32,11 +31,7 @@ purpose.
   it uses `session_id` without `Secure`. Do not weaken these flags.
 - A user keeps at most `maxSessionsPerUser` (10) sessions. `auth.Repo.Insert`
   removes the oldest sessions in the same transaction as the insert, so
-  logins cannot fill the table.
-- The hourly job `auth.delete_expired_sessions` (`internal/auth/jobs.go`)
-  removes the expired sessions in batches of 1000. SQL rejects an expired
-  session also when the worker does not run; the job only keeps the table
-  small.
+  logins cannot fill the table. Enforce the cap under concurrent writes.
 - Accept the session token only from the cookie — never from a query
   parameter, a header, or a form field.
 
@@ -61,21 +56,21 @@ purpose.
   code you control. Never expose Register as an open endpoint.
 - There is no reset page. `cmd/api resetpassword <email>` sets a new
   password and ends all sessions of the user (`internal/app/accounts.go`).
-  A new way to change a password must also call `auth.Service.EndAll`.
+  Use `user.Repository.UpdatePasswordAndRevokeSessions` for every reset.
+  Commit both writes in one transaction. Print the result only after
+  commit. Report an output failure without the generated password. The
+  account change persists, so the operator must reset the password again.
 - Both commands generate the password with `crypto/rand` and print it once
   to stdout. Never log a password; never accept one as a CLI argument
   (shell history).
 
 ## Input and Output
 
-- Bind external values as SQL parameters. Feature repositories use
-  `@name` with `sql.Named`; small fixed queries in platform and in tests
-  may use `?`. Constant SQL fragments, such as a column list, may be
-  concatenated. Never interpolate user input into SQL.
-- Every handler that reads form fields calls `r.ParseForm()` first and
+- Bind external values as SQL parameters in each database adapter.
+- Every handler that reads form fields calls `web.ParseForm(r)` first and
   returns `web.BadRequest` on failure. This is where the body cap surfaces
   for form input. Handlers that use only the path need not parse a form.
-- Reject invalid UTF-8 and NUL in text sent to the database.
+- Reject invalid UTF-8 and NUL in text sent to storage.
 - Validate and cap all user input in the service layer (lengths, allowed
   values). Database `CHECK` constraints are the backstop, not the first
   line of defense.
@@ -84,7 +79,7 @@ purpose.
   data.
 - Streamed model text reaches the page only as text: `append(string)` or
   `textContent` in `static/app.js`. Never use `innerHTML` for it.
-- Validate path-parameter ids with `isUUIDv7` before a query; treat
+- Validate path-parameter ids with `isUUIDv7` before a uuid cast; treat
   garbage as not found (see `internal/note/http.go`).
 
 ## Response Headers and Body Limits
@@ -121,10 +116,9 @@ purpose.
 - Behind a reverse proxy, set `CLIENT_IP_HEADER` (for example
   `X-Forwarded-For`). The limiter uses the last address in that header,
   which the proxy adds. Do not set it without a proxy: the client then
-  sends the header and chooses its own key. `docker-compose.yml` sets
-  `X-Forwarded-For` by default, because it opens the port only on
-  127.0.0.1, where only the proxy on the host can connect.
-- The state is in process memory. A restart clears the counters. The table holds at most 100,000 keys. When
+  sends the header and chooses its own key.
+- The state is in process memory. Each replica counts on its own, and a
+  restart clears the counters. The table holds at most 100,000 keys. When
   it is full, new clients get 429 until idle keys expire (fail closed).
 - There is no limit per account. Such a limit lets any person lock out any
   account. Add one only with a plan for that risk.
@@ -141,12 +135,10 @@ purpose.
 ## Debug Listener
 
 - `DEBUG_ADDR` starts `/metrics`, pprof, and expvar on a second listener
-  (`internal/platform/debug/debug.go`). `Config.Validate` accepts only a loopback address
+  (`internal/platform/debug/debug.go`) on application branches. `Config.Validate` accepts only a loopback address
   (`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`). The profiles show memory contents
   and internal state, so never expose this listener through the proxy or a
-  published container port. Reach it with an SSH tunnel when the app runs
-  on the host. In a container, only the container can reach its loopback
-  address.
+  published container port. Reach it with `kubectl port-forward` or SSH.
 
 ## Authorization
 
@@ -192,27 +184,9 @@ purpose.
   adapters return only the status code, and an error event of a stream
   becomes a fixed message. Never log keys. Do not log prompts, states, or
   answers: they can hold private text.
-- `LOCAL_LLM_URL` can hold a password. A config error does not repeat the
+- URLs such as `LOCAL_LLM_URL` and `DATABASE_URL` can hold a password. A config error does not repeat the
   URL.
-- A job payload holds ids and small values, never a key, a password, a
-  token, a prompt, or private text. The worker never logs a payload. The
-  log and the `last_error` of a dead letter (`queue_messages`) get the
-  error of a failed run, so keep private text out of job errors.
-
-## The Database File
-
-- The SQLite file holds all data: the password hashes, the session
-  hashes, and the notes. Only the user of the app may read it.
-  `database.Open` creates a missing file with the mode `0600` and a
-  missing directory with the mode `0700`. SQLite gives the `-wal` and
-  `-shm` files the mode of the file. The Docker image runs as the
-  nonroot user (uid 65532), which owns `/data` with the mode `0700`. Run
-  the app as its own user on the host too.
-- `api backup` writes a full copy with the mode `0600`. Protect each
-  backup like the file. `.gitignore` and `.dockerignore` exclude `data/`
-  and `backups/`.
-- Keep the file on a local disk. A network share can break the file
-  locks of SQLite and the file with them.
+- Keep secrets and user text out of job payloads, errors and logs.
 
 ## Not Included — Add Before Production
 
@@ -221,34 +195,21 @@ them before you expose the app publicly:
 
 - **TLS termination** at a proxy or a load balancer. The app sends HSTS
   and a `Secure` cookie outside development, so it works only over HTTPS.
-  Set `CLIENT_IP_HEADER` for that proxy (compose sets `X-Forwarded-For`).
-- **Limits for more than one process.** The login limit is per process.
-  The template runs one process. For limits per account, or across a
-  restart, move the counters to a shared store (the database or the
-  proxy).
+  Set `CLIENT_IP_HEADER` for that proxy.
+- **Limits for many replicas.** The login limit is per process. With many
+  replicas, or for limits per account, move the counters to a shared store
+  (storage or the proxy).
 - **Limits on other endpoints.** Only `POST /login`, `POST /chat`, and
   `POST /triage` have a limit in the app. Add a general request limit at
   the proxy.
 - **A model budget per user.** The chat and triage limits are per IP and
-  per process. Before production, add a quota per account (calls or
+  per replica. Before production, add a quota per account (calls or
   tokens per day), and set a spend limit at each provider. Set
   `LLM_MODEL` and `SYSTEMONE_MODEL` to real models, or remove
   `internal/chat` and `internal/triage`.
-- **A stop grace period.** The worker runs in the process of the server.
-  Give the process at least 15 s to stop (`stop_grace_period` in
-  `docker-compose.yml`, `TimeoutStopSec` in a systemd unit), so a running
-  job can finish.
-- **Metrics collection and tracing.** The app has structured logs,
-  probes, and `/metrics`, pprof, and expvar on the loopback debug
-  listener (observability.md). Scrape `/metrics` with an agent on the
-  same host, never through the proxy. Add tracing as the deployment needs
-  it. Alert on `log_records_total{level="error"}`, on the `message
-  failed; it goes to the dead letter queue` log record (ERROR), or on new
-  dead letters in
-  `queue_messages`. Also alert when the count of due messages grows: the
-  worker cannot keep up. README "Operate the queue" has the queries.
-- **Scheduled backups.** Run `api backup` from cron or a systemd timer,
-  move each copy off the host, and test a restore (see database.md
-  "Backups").
-- **Secret management and monitoring of the disk.** SQLite stops writing
-  when the disk is full.
+- Protect database files, backups and secrets. Test a restore. Follow
+  the branch [database rules](database.md) for access and migrations.
+  Keep debug listeners private. Scrape metrics locally. Monitor job
+  failures and queue age. See [jobs](jobs.md) for worker deployment.
+- Check the production guide and deployment rules of the selected
+  application branch before release.

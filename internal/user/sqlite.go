@@ -13,9 +13,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 )
 
-// Repo implements Repository against SQLite. All SQL of the feature lives
-// in this file. Repo translates driver errors into the package sentinels;
-// nothing above this file sees driver error types.
+// Repo stores accounts in SQLite.
 type Repo struct {
 	db *sql.DB
 }
@@ -37,7 +35,7 @@ func scanUser(row *sql.Row) (User, error) {
 	return u, err
 }
 
-// Insert implements Repository.
+// Insert creates an account with a unique email address.
 func (r *Repo) Insert(ctx context.Context, email, name, passwordHash string) (User, error) {
 	u, err := scanUser(r.db.QueryRowContext(ctx, `
 		INSERT INTO users (id, email, name, password_hash)
@@ -56,7 +54,7 @@ func (r *Repo) Insert(ctx context.Context, email, name, passwordHash string) (Us
 	return u, nil
 }
 
-// GetByID implements Repository.
+// GetByID finds the account with the given ID.
 func (r *Repo) GetByID(ctx context.Context, id string) (User, error) {
 	u, err := scanUser(r.db.QueryRowContext(ctx,
 		"SELECT "+userColumns+" FROM users WHERE id = @id",
@@ -70,7 +68,7 @@ func (r *Repo) GetByID(ctx context.Context, id string) (User, error) {
 	return u, nil
 }
 
-// GetByEmail implements Repository.
+// GetByEmail ignores the case of the email address.
 func (r *Repo) GetByEmail(ctx context.Context, email string) (User, error) {
 	u, err := scanUser(r.db.QueryRowContext(ctx,
 		"SELECT "+userColumns+" FROM users WHERE lower(email) = lower(@email)",
@@ -84,7 +82,7 @@ func (r *Repo) GetByEmail(ctx context.Context, email string) (User, error) {
 	return u, nil
 }
 
-// Update implements Repository.
+// Update changes the name and email address of the account.
 func (r *Repo) Update(ctx context.Context, id, email, name string) (User, error) {
 	u, err := scanUser(r.db.QueryRowContext(ctx, `
 		UPDATE users
@@ -106,20 +104,29 @@ func (r *Repo) Update(ctx context.Context, id, email, name string) (User, error)
 	return u, nil
 }
 
-// UpdatePassword implements Repository.
-func (r *Repo) UpdatePassword(ctx context.Context, email, passwordHash string) (User, error) {
-	u, err := scanUser(r.db.QueryRowContext(ctx, `
-		UPDATE users
-		SET password_hash = @password_hash, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-		WHERE lower(email) = lower(@email)
-		RETURNING `+userColumns,
-		sql.Named("email", email),
-		sql.Named("password_hash", passwordHash)))
+// UpdatePasswordAndRevokeSessions commits the password change and session removal together.
+func (r *Repo) UpdatePasswordAndRevokeSessions(ctx context.Context, email, passwordHash string) (User, error) {
+	var u User
+	err := database.WithTx(ctx, r.db, func(tx *sql.Tx) error {
+		var err error
+		u, err = scanUser(tx.QueryRowContext(ctx, `
+			UPDATE users
+			SET password_hash = @password_hash, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+			WHERE lower(email) = lower(@email)
+			RETURNING `+userColumns,
+			sql.Named("email", email),
+			sql.Named("password_hash", passwordHash)))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = @user_id", sql.Named("user_id", u.ID))
+		return err
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	if err != nil {
-		return User{}, fmt.Errorf("updating the password: %w", err)
+		return User{}, fmt.Errorf("changing the password and revoking sessions: %w", err)
 	}
 	return u, nil
 }

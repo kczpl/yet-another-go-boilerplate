@@ -2,9 +2,7 @@ package note
 
 import "context"
 
-// Repository is the storage interface of the feature. Define it here, next
-// to its consumer (Service). Repo implements it. The parameters
-// come in a fixed order: ctx, the owner id, then the resource id.
+// Repository limits each operation to the notes of one owner.
 type Repository interface {
 	Insert(ctx context.Context, userID, text string) (Note, error)
 	// ListByUser returns at most limit notes of userID, newest first. A

@@ -10,8 +10,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/database"
 )
 
-// Repo implements Repository against SQLite. All session SQL lives in
-// this file.
+// Repo stores sessions in SQLite.
 type Repo struct {
 	db *sql.DB
 }
@@ -23,7 +22,7 @@ func NewRepo(db *sql.DB) *Repo {
 	return &Repo{db: db}
 }
 
-// Insert implements Repository.
+// Insert creates a session and enforces the limit for its owner.
 func (r *Repo) Insert(ctx context.Context, userID, tokenHash string, ttl time.Duration, keep int) error {
 	err := database.WithTx(ctx, r.db, func(tx *sql.Tx) error {
 		// The SQL clock sets expires_at. Get compares against the same
@@ -61,7 +60,7 @@ func (r *Repo) Insert(ctx context.Context, userID, tokenHash string, ttl time.Du
 	return nil
 }
 
-// Get implements Repository.
+// Get resolves an active session by its token hash.
 func (r *Repo) Get(ctx context.Context, tokenHash string) (Session, error) {
 	// SQL enforces expiry, in one place.
 	var s Session
@@ -81,7 +80,7 @@ func (r *Repo) Get(ctx context.Context, tokenHash string) (Session, error) {
 	return s, nil
 }
 
-// Delete implements Repository.
+// Delete removes the session with this token hash.
 func (r *Repo) Delete(ctx context.Context, tokenHash string) error {
 	_, err := r.db.ExecContext(ctx,
 		"DELETE FROM sessions WHERE token_hash = @token_hash",
@@ -92,13 +91,7 @@ func (r *Repo) Delete(ctx context.Context, tokenHash string) error {
 	return nil
 }
 
-// DeleteByUser implements Repository.
-func (r *Repo) DeleteByUser(ctx context.Context, userID string) error {
-	_, err := r.db.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = @user_id", sql.Named("user_id", userID))
-	return err
-}
-
-// DeleteExpired implements Repository.
+// DeleteExpired removes at most limit expired sessions.
 func (r *Repo) DeleteExpired(ctx context.Context, limit int) (int, error) {
 	res, err := r.db.ExecContext(ctx, `
 		DELETE FROM sessions WHERE token_hash IN (

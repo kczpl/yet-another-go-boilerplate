@@ -1,6 +1,4 @@
-// Package app assembles the HTTP handler from all features. It is a
-// package, not code in main, so tests build the same handler that
-// production runs.
+// Package app connects the services and builds the HTTP handler for tests and production.
 package app
 
 import (
@@ -21,30 +19,18 @@ import (
 
 const sessionTTL = 7 * 24 * time.Hour
 
-// A client can try 10 logins at once and after that one login every 20
-// seconds (180 per hour). A person who mistypes a password does not reach
-// the limit. A password guesser gets only a few thousand tries per day.
 const (
 	loginBurst    = 10
 	loginInterval = 20 * time.Second
-)
 
-// Each chat question is a paid model call. A client can ask 5 questions at
-// once and after that one question every 10 seconds (360 per hour).
-const (
+	// The chat and triage limits cap the cost of model calls.
 	chatBurst    = 5
 	chatInterval = 10 * time.Second
-)
 
-// Each triage is a paid model call too. A System One call is short and
-// cheap, so the limit is higher: 10 at once, then one every 5 seconds.
-const (
 	triageBurst    = 10
 	triageInterval = 5 * time.Second
 )
 
-// maxRequestBytes caps every request body. The largest legitimate body in
-// this app is a small HTML form; 1 MiB leaves generous room.
 const maxRequestBytes = 1 << 20
 
 type repositories struct {
@@ -54,8 +40,6 @@ type repositories struct {
 	ping     func(context.Context) error
 }
 
-// newHandler connects the services and the routes of each feature.
-// The database adapter supplies the repositories and the readiness check.
 func newHandler(logger *slog.Logger, cfg config.Config, repos repositories, models Models, reg *metrics.Registry) http.Handler {
 	models = observeModels(models, logger, reg)
 	users := user.NewService(repos.users)
@@ -67,8 +51,6 @@ func newHandler(logger *slog.Logger, cfg config.Config, repos repositories, mode
 	chatLimiter := web.NewRateLimiter(chatInterval, chatBurst, cfg.ClientIPHeader)
 	triageLimiter := web.NewRateLimiter(triageInterval, triageBurst, cfg.ClientIPHeader)
 
-	// The pages mux holds every feature route. It sits behind the session
-	// and CSRF middleware.
 	pages := http.NewServeMux()
 	auth.Routes(pages, logger, sessions)
 	user.Routes(pages, logger, users, sessions, loginLimiter)
@@ -76,53 +58,35 @@ func newHandler(logger *slog.Logger, cfg config.Config, repos repositories, mode
 	chat.Routes(pages, logger, chats, chatLimiter)
 	triage.Routes(pages, logger, triages, triageLimiter)
 
-	// The pattern "/" catches every request that no other route matches.
-	// The unified 404 replaces the stdlib text response.
 	pages.Handle("/", web.E(logger, func(w http.ResponseWriter, r *http.Request) error {
 		return web.NotFound("this page does not exist")
 	}))
 
-	// Wrap the page middleware, innermost first. CrossOriginProtection
-	// (stdlib) is the CSRF guard: it rejects cross-origin non-GET requests
-	// by their Sec-Fetch-Site and Origin headers, so no tokens are
-	// necessary. Do not remove it.
+	// Reject cross-origin requests before the session lookup.
 	var pageHandler = web.RecordRoute(pages)
 	pageHandler = sessions.LoadIdentity(logger, pageHandler)
 	pageHandler = http.NewCrossOriginProtection().Handler(pageHandler)
 	pageHandler = web.PageHeaders(pageHandler)
 
-	// The root mux keeps health probes and static assets outside the
-	// session and CSRF middleware: they are anonymous GETs and must not
-	// cost a database lookup.
-	// RecordRoute wraps each handler of the root mux, not the mux: the
-	// pattern "/" only passes the pages to their middleware. A request that
-	// the middleware stops (a CSRF rejection) then has the route
-	// "unmatched".
+	// Probes and static files bypass session checks.
+	// Record each route separately so a CSRF rejection stays unmatched.
 	root := http.NewServeMux()
 	root.Handle("GET /livez", web.RecordRoute(handleLivez()))
 	root.Handle("GET /readyz", web.RecordRoute(handleReadyz(repos.ping)))
 	root.Handle("GET /static/", web.RecordRoute(web.Static()))
 	root.Handle("/", pageHandler)
 
-	// The outer middleware applies to every response, static assets and
-	// error pages included.
 	var handler http.Handler = root
 	handler = http.MaxBytesHandler(handler, maxRequestBytes)
-	// HSTS needs HTTPS. Outside development, a TLS proxy is in front of
-	// the app (see security.md).
+	// A TLS proxy serves HTTPS outside development.
 	handler = web.SecureHeaders(handler, !cfg.Development())
 	handler = web.RecoverPanics(logger, handler)
 	handler = web.LogRequests(logger, web.NewHTTPMetrics(reg), handler)
 	return handler
 }
 
-// The probe handlers stay plain http.Handler values on purpose: probes
-// expect a plain text body, and a database outage must not fill the error
-// log through web.E on every probe.
-
-// handleLivez reports that the process can serve HTTP. It does not use the
-// database. An orchestrator restarts the process when this probe fails, and
-// a restart does not repair a database outage.
+// Probes use plain text and avoid repeated error logs during an outage.
+// A restart cannot fix a database outage. Only readiness checks the database.
 func handleLivez() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -130,8 +94,6 @@ func handleLivez() http.Handler {
 	})
 }
 
-// handleReadyz reports that the process can serve requests: it pings the
-// database. A load balancer stops sending traffic while this probe fails.
 func handleReadyz(ping func(context.Context) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

@@ -239,6 +239,7 @@ with only the methods that it calls. `newHandler` passes B's service in. When
 a page needs the HTML of another feature, the browser loads it with htmx
 (`hx-get`). The `/me` dashboard shows its cards this way.
 
+Use `just routes` to find the package, identity check and rate limit of a route.
 Run `just architecture` after you add a package. It reports the source
 line for a feature that imports another feature, a platform package that
 imports a feature, or a feature that uses the database driver outside
@@ -553,10 +554,11 @@ Call the API with plain `net/http`, not with the SDK of the vendor: an
 SDK adds many indirect modules. Add the key to the config, register the
 provider in `app.NewModels`, and test the adapter against an
 `httptest.Server`. The
-step-by-step list is "Add a Provider" in
-[`.agents/rules/core.md`](.agents/rules/core.md).
+[provider checklist](.agents/rules/models.md#add-a-provider) covers each step.
 
 ## Background jobs
+
+Read the [job rules](.agents/rules/jobs.md) before you add a handler or a schedule.
 
 Background jobs run on a small queue in the same SQLite file: the table
 `queue_messages` ([`migrations/0004_create_queue.sql`](migrations/0004_create_queue.sql)).
@@ -805,6 +807,7 @@ the last run as the new baseline.
 just test                        # go test -race -count=1 -shuffle=on ./...
 just test -run TestNotes         # extra arguments go to go test
 just architecture                # Check imports without a database.
+just routes                      # List the HTTP routes and their guards.
 just ci                          # Run all checks, including performance budgets.
 ```
 
@@ -918,12 +921,18 @@ exhaustive, sloglint, deadcode, `go mod tidy -diff`, `go mod verify`,
 gofmt), types, cognitive complexity (gocognit, at most 10), race tests
 on SQLite files in a random order (`-shuffle=on`), the performance
 budgets, and govulncheck.
-`.agents/rules/core.md` "Development Checks" explains each analyzer.
+See [development checks](.agents/rules/core.md#development-checks) for the shared checks.
 The repository has no CI/CD pipeline, so
 run `just ci` before each commit. `tools.mod` pins the tool versions
 with `tool` directives, and the justfile runs them with
 `go tool -modfile=tools.mod`. The tools do not add application
 dependencies to `go.mod`.
+
+The password reset command changes the password and revokes all sessions
+of the account in one transaction. If either database write fails, the
+old password and sessions remain valid. Both account commands print the
+generated password after commit. If output fails, the account change
+persists. Use `just resetpassword <email>` with a working terminal.
 
 ## Conventions
 
@@ -933,7 +942,9 @@ ideas; the rules hold the details.
 
 | Rule | Covers |
 |---|---|
-| [`core.md`](.agents/rules/core.md) | package layout, dependency direction, services, model providers, errors, logging |
+| [`core.md`](.agents/rules/core.md) | package layout, dependency direction, services and errors |
+| [`models.md`](.agents/rules/models.md) | model providers, configuration, calls and usage |
+| [`jobs.md`](.agents/rules/jobs.md) | handlers, schedules, retries and shutdown |
 | [`http.md`](.agents/rules/http.md) | middleware chain, handlers, htmx fragments and redirects, SSE, templates, auth |
 | [`style.md`](.agents/rules/style.md) | the look of the pages: colors, accent, theme, type, shapes, spacing, the CSS classes, htmx and the look |
 | [`database.md`](.agents/rules/database.md) | repositories, SQL, times and ids, keyset pages, transactions, concurrency, the queue tables, backups, migrations |
@@ -946,21 +957,9 @@ skills) is listed in [`docs/third-party.md`](docs/third-party.md).
 
 ## Working with AI agents
 
-`AGENTS.md` is the entry point for coding agents: the hard rules, a map
-from a task to the rule to read, and the checks to run before a change is
-done. The repository has no agent-specific files: no `CLAUDE.md`, no
-`.claude/`, no `.cursor/`.
-
-- Claude Code (v2.1.277 or later) reads `AGENTS.md` when the repository has
-  no `CLAUDE.md`. The `@.agents/rules/*.md` import lines in `AGENTS.md` load
-  all rules at session start. Run `/memory` to see the loaded files.
-- Other agents that read `AGENTS.md` (Codex, Cursor, and others) get the
-  rule paths and the instruction to read the relevant rule before an edit.
-- Agents do not discover `.agents/skills/` automatically. `AGENTS.md` tells
-  them when to read the skill files.
-
-Do not add a `CLAUDE.md`, not even as a symlink. Claude Code then reads it
-instead of `AGENTS.md`.
+[AGENTS.md](AGENTS.md) maps each task to a rule and an example. Read
+the relevant files before an edit. Keep the instructions in one place.
+Do not add a separate `CLAUDE.md` or `.claude/` directory.
 
 ## Before production
 

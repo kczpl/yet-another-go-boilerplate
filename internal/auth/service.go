@@ -30,9 +30,8 @@ const expiredBatch = 1000
 
 // Service issues, resolves, and revokes sessions.
 type Service struct {
-	repo Repository
-	ttl  time.Duration
-	// secure is off in development, so plain-http localhost works.
+	repo       Repository
+	ttl        time.Duration
 	secure     bool
 	cookieName string
 }
@@ -83,19 +82,8 @@ func (s *Service) End(ctx context.Context, w http.ResponseWriter, r *http.Reques
 	return nil
 }
 
-// EndAll revokes all sessions of userID, for example after a password
-// reset. A stolen session then does not outlive the old password.
-func (s *Service) EndAll(ctx context.Context, userID string) error {
-	if err := s.repo.DeleteByUser(ctx, userID); err != nil {
-		return fmt.Errorf("deleting the sessions of a user: %w", err)
-	}
-	return nil
-}
-
-// DeleteExpired removes all expired sessions in batches and returns the
-// number of removed sessions. SQL already rejects an expired session, so
-// the cleanup only keeps the table small. A scheduled job calls it (see
-// jobs.go).
+// DeleteExpired removes stale sessions in batches and returns the count.
+// The session query enforces expiry even if this job stops.
 func (s *Service) DeleteExpired(ctx context.Context) (int, error) {
 	total := 0
 	for {

@@ -41,3 +41,18 @@ func seedNotes(t *testing.T, db *sql.DB, email string) string {
 	}
 	return createdAt.UTC().Format(time.RFC3339Nano) + "_" + id
 }
+
+// The foreign key makes the second write fail after the password update.
+func blockSessionDelete(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `
+		CREATE TABLE held_sessions (
+			token_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE RESTRICT
+		)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO held_sessions SELECT token_hash FROM sessions"); err != nil {
+		t.Fatal(err)
+	}
+}

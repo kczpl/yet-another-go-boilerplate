@@ -108,6 +108,12 @@ driver: it is pure Go, so the build needs no C compiler
 
 ## Transactions
 
+- `user.Repo.UpdatePasswordAndRevokeSessions` owns the password reset.
+  Update the account first, then delete sessions by the returned user ID.
+  The transaction must roll back both changes on a failure. Never pass
+  a transaction to the CLI or end the sessions in a later service call.
+  Keep `TestResetPasswordRollsBackOnSessionFailure` on the real database.
+
 - **By default, a transaction stays inside one repository method.** An
   operation that needs several statements atomically is ONE repo method,
   and that method wraps the statements in `database.WithTx`. The feature
@@ -162,10 +168,13 @@ driver: it is pure Go, so the build needs no C compiler
 
 ## Background Jobs
 
+- The API and worker share a process and one writer. Give the container
+  at least 15 seconds for shutdown. Use `RunDue` to test one pass without
+  a delay. A schedule upsert protects the slot across restarts.
+
 - The tables `queue_messages` and `queue_schedules` belong to
   `internal/platform/queue`. Only that package reads and writes them. A
-  feature sends a message only with `queue.Send` (see core.md
-  "Background Jobs").
+  feature sends a message only with `queue.Send` (see [jobs](jobs.md)).
 - **Send in the transaction of the write.** When a write must start a job,
   send the message in the same repository method and the same
   transaction. A rollback then removes the message too, and the job never
@@ -283,3 +292,28 @@ driver: it is pure Go, so the build needs no C compiler
   enforce the append-only rule.
 - Mirror any value `CHECK` in Go (see `maxTextLength` in
   `internal/note/service.go`) and keep the two in sync.
+
+## Integration tests and operations
+
+- `testdb.New(t)` creates a migrated file in a temporary directory.
+  Use `testdb.NewAt(t, path)` when another process must open the same
+  file. Keep the production pragmas in tests.
+- A slow `BEGIN IMMEDIATE` includes the wait for the write lock. Query
+  time includes the scan until the caller closes the rows. Check the
+  lock duration and busy timeout before you change the pool size.
+- Schedule backups, store copies off the host and monitor free disk space.
+
+## The Database File
+
+- The SQLite file holds all data: the password hashes, the session
+  hashes, and the notes. Only the user of the app may read it.
+  `database.Open` creates a missing file with the mode `0600` and a
+  missing directory with the mode `0700`. SQLite gives the `-wal` and
+  `-shm` files the mode of the file. The Docker image runs as the
+  nonroot user (uid 65532), which owns `/data` with the mode `0700`. Run
+  the app as its own user on the host too.
+- `api backup` writes a full copy with the mode `0600`. Protect each
+  backup like the file. `.gitignore` and `.dockerignore` exclude `data/`
+  and `backups/`.
+- Keep the file on a local disk. A network share can break the file
+  locks of SQLite and the file with them.

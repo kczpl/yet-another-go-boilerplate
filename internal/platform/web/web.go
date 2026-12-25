@@ -1,6 +1,4 @@
-// Package web is the shared HTTP/HTML toolkit: the base layout, the render
-// helpers, the static assets, and the request middleware. Features import
-// web. web imports no feature.
+// Package web provides the HTML layout, static files and HTTP middleware.
 package web
 
 import (
@@ -21,35 +19,46 @@ var layoutFS embed.FS
 //go:embed static
 var staticFS embed.FS
 
-// Page carries the data that every page template needs. Feature page-data
-// structs embed it, so all templates can use .Title and .LoggedIn.
+// Page holds the fields that the shared layout needs.
 type Page struct {
 	Title    string
 	LoggedIn bool
 }
 
-// MustPage parses the shared layout plus one page file into an isolated
-// template set. Call it from a package-level var. It panics on a parse
-// error, so a bad template fails at startup, not on the first request.
+// MustPage parses the layout and one page in isolation.
+// Call it at startup so an invalid template fails immediately.
 func MustPage(feature fs.FS, page string) *template.Template {
 	t := template.Must(template.ParseFS(layoutFS, "layout.html"))
 	return template.Must(t.ParseFS(feature, page))
 }
 
-// RenderPage renders the full layout with the page's content. The handler
-// returns the error, and web.E turns it into the unified 500.
+// ParseForm maps malformed and oversized forms to a safe HTTP 400 response.
+func ParseForm(r *http.Request) error {
+	if err := r.ParseForm(); err != nil {
+		return BadRequest("invalid form data")
+	}
+	return nil
+}
+
+// RenderSection sends the named section to htmx and the full page to other clients.
+func RenderSection(w http.ResponseWriter, r *http.Request, status int, t *template.Template, name string, data any) error {
+	if IsHTMX(r) {
+		return RenderFragment(w, status, t, name, data)
+	}
+	return RenderPage(w, status, t, data)
+}
+
+// RenderPage renders the full layout with the page content.
 func RenderPage(w http.ResponseWriter, status int, t *template.Template, data any) error {
 	return render(w, status, t, "layout.html", data)
 }
 
-// RenderFragment renders one named template without the layout. htmx swaps
-// this response into its hx-target.
+// RenderFragment renders a named template without the layout.
 func RenderFragment(w http.ResponseWriter, status int, t *template.Template, name string, data any) error {
 	return render(w, status, t, name, data)
 }
 
-// render buffers the output, so a mid-render error returns before the first
-// byte reaches the client and can still become a clean 500.
+// Buffer the page so a template error can still return HTTP 500.
 func render(w http.ResponseWriter, status int, t *template.Template, name string, data any) error {
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, name, data); err != nil {
@@ -61,9 +70,7 @@ func render(w http.ResponseWriter, status int, t *template.Template, name string
 	return nil
 }
 
-// IsHTMX reports whether htmx issued the request. Handlers use it to choose
-// a fragment or a full response, so every flow also works without
-// JavaScript.
+// IsHTMX reports whether htmx sent the request.
 func IsHTMX(r *http.Request) bool {
 	return r.Header.Get("HX-Request") == "true"
 }

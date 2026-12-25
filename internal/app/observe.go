@@ -12,22 +12,18 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/systemone"
 )
 
-// modelMetrics holds the metrics of the model calls of both kinds.
 type modelMetrics struct {
 	calls    *metrics.Counter
 	duration *metrics.Histogram
 	tokens   *metrics.Counter
 }
 
-// observeModels wraps each provider, so each model call writes one
-// "model call" record and records its metrics. The record has the model,
-// the duration, the token counts, and the outcome. It never has the
-// prompt, the state, or the answer. The wrap is in app, so the provider
-// cores stay neutral, and test stubs get the same records.
+// The wrappers measure calls from all features and omit the request text.
 func observeModels(m Models, logger *slog.Logger, reg *metrics.Registry) Models {
+	buckets := append(metrics.DurationBuckets(), 15, 30, 60, 90, 120)
 	mm := &modelMetrics{
 		calls:    reg.Counter("model_calls_total", "Number of model calls by kind, model, and outcome.", "kind", "model", "outcome"),
-		duration: reg.Histogram("model_call_duration_seconds", "Duration of model calls by kind and model.", metrics.DurationBuckets(), "kind", "model"),
+		duration: reg.Histogram("model_call_duration_seconds", "Duration of model calls by kind and model.", buckets, "kind", "model"),
 		tokens:   reg.Counter("model_tokens_total", "Number of billed tokens by model and direction (input, output).", "model", "direction"),
 	}
 	if m.LLM != nil {
@@ -39,22 +35,20 @@ func observeModels(m Models, logger *slog.Logger, reg *metrics.Registry) Models 
 	return m
 }
 
-// outcome names the result of a call: ok, canceled (the client left or
-// the deadline passed), or error.
 func outcome(err error) string {
 	switch {
 	case err == nil:
 		return "ok"
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
 		return "canceled"
 	default:
 		return "error"
 	}
 }
 
-// record logs one call and records its metrics. The caller returns the
-// error, and the error boundary logs it, so the record has only the
-// outcome.
+// The error boundary logs the cause. This record includes only the outcome.
 func (mm *modelMetrics) record(ctx context.Context, logger *slog.Logger, kind, model string, took time.Duration, err error, usage llm.Usage, attrs ...slog.Attr) {
 	result := outcome(err)
 	mm.calls.Inc(kind, model, result)

@@ -10,44 +10,33 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/systemone"
 )
 
-// maxMessageLength caps a message in characters. It also caps the input
-// cost of one model call.
 const maxMessageLength = 4000
 
-// minConfidence is the lowest confidence in a queue that the service
-// accepts. Below it, a person reviews the message.
+// A person reviews messages below this threshold.
 const minConfidence = 0.6
 
-// urgentThreshold is the lowest probability of urgency that marks a
-// message as urgent.
 const urgentThreshold = 0.7
 
-// triageTimeout caps the time of one model call. It is shorter than
-// http.Server.WriteTimeout, so the page always reaches the client.
+// Leave time to send the page before the HTTP write deadline.
 const triageTimeout = 10 * time.Second
 
-// The question ids. The response uses the same ids.
 const (
 	topicQuestion  = "topic"
 	urgentQuestion = "urgent"
 )
 
-// Service keeps the rules of the feature: the input checks, the questions,
-// and the thresholds of the decision. It knows models only through
-// systemone.Provider.
+// Service validates messages and applies the decision thresholds.
 type Service struct {
 	models systemone.Provider
 	model  string
 }
 
-// NewService returns a Service that sends each message to model through
-// models, for example to "fake/uniform" through a systemone.Router.
+// NewService selects the model for support messages.
 func NewService(models systemone.Provider, model string) *Service {
 	return &Service{models: models, model: model}
 }
 
-// Model returns the model reference of the service, for example
-// "fake/uniform".
+// Model returns the configured model reference.
 func (s *Service) Model() string { return s.model }
 
 // Triage asks the model about message and returns the decision. It returns
@@ -71,7 +60,6 @@ func (s *Service) Triage(ctx context.Context, message string) (Decision, error) 
 	return decide(resp)
 }
 
-// normalizeMessage checks message and removes the outer spaces.
 func normalizeMessage(message string) (string, error) {
 	if !utf8.ValidString(message) || strings.ContainsRune(message, '\x00') {
 		return "", ValidationError("message must contain valid text")
@@ -86,8 +74,6 @@ func normalizeMessage(message string) (string, error) {
 	return message, nil
 }
 
-// questions returns the questions of every triage. The feature owns their
-// meaning, so a change here changes the decisions.
 func questions() map[string]systemone.Question {
 	return map[string]systemone.Question{
 		topicQuestion: {
@@ -102,7 +88,6 @@ func questions() map[string]systemone.Question {
 	}
 }
 
-// topicOptions maps each queue that the model can pick to its description.
 func topicOptions() map[string]string {
 	return map[string]string{
 		string(QueueBilling): "Payments, invoices, refunds, and prices.",
@@ -111,8 +96,7 @@ func topicOptions() map[string]string {
 	}
 }
 
-// decide turns the answers into a decision. The answers are external
-// data, so decide checks every value that it uses.
+// The model response is external data. Check each value before use.
 func decide(resp systemone.Response) (Decision, error) {
 	topic, ok := resp.Answers[topicQuestion]
 	_, known := topicOptions()[topic.Choice]
