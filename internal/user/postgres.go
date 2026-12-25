@@ -10,9 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Repo implements Repository against PostgreSQL. All SQL of the feature
-// lives in this file. Repo translates pgx errors into the package
-// sentinels; nothing above this file sees pgx error types.
+// Repo stores accounts in PostgreSQL.
 type Repo struct {
 	db *pgxpool.Pool
 }
@@ -26,7 +24,7 @@ func NewRepo(db *pgxpool.Pool) *Repo {
 
 const userColumns = "id, email, name, password_hash, created_at, updated_at"
 
-// Insert implements Repository.
+// Insert creates an account with a unique email address.
 func (r *Repo) Insert(ctx context.Context, email, name, passwordHash string) (User, error) {
 	rows, _ := r.db.Query(ctx, `
 		INSERT INTO users (email, name, password_hash)
@@ -47,7 +45,7 @@ func (r *Repo) Insert(ctx context.Context, email, name, passwordHash string) (Us
 	return u, nil
 }
 
-// GetByID implements Repository.
+// GetByID finds the account with the given ID.
 func (r *Repo) GetByID(ctx context.Context, id string) (User, error) {
 	rows, _ := r.db.Query(ctx,
 		"SELECT "+userColumns+" FROM users WHERE id = @id",
@@ -62,7 +60,7 @@ func (r *Repo) GetByID(ctx context.Context, id string) (User, error) {
 	return u, nil
 }
 
-// GetByEmail implements Repository.
+// GetByEmail ignores the case of the email address.
 func (r *Repo) GetByEmail(ctx context.Context, email string) (User, error) {
 	rows, _ := r.db.Query(ctx,
 		"SELECT "+userColumns+" FROM users WHERE lower(email) = lower(@email)",
@@ -77,7 +75,7 @@ func (r *Repo) GetByEmail(ctx context.Context, email string) (User, error) {
 	return u, nil
 }
 
-// Update implements Repository.
+// Update changes the name and email address of the account.
 func (r *Repo) Update(ctx context.Context, id, email, name string) (User, error) {
 	rows, _ := r.db.Query(ctx, `
 		UPDATE users
@@ -102,20 +100,29 @@ func (r *Repo) Update(ctx context.Context, id, email, name string) (User, error)
 	return u, nil
 }
 
-// UpdatePassword implements Repository.
-func (r *Repo) UpdatePassword(ctx context.Context, email, passwordHash string) (User, error) {
-	rows, _ := r.db.Query(ctx, `
-		UPDATE users
-		SET password_hash = @password_hash, updated_at = now()
-		WHERE lower(email) = lower(@email)
-		RETURNING `+userColumns,
-		pgx.NamedArgs{"email": email, "password_hash": passwordHash})
-	u, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[User])
+// UpdatePasswordAndRevokeSessions commits the password change and session removal together.
+func (r *Repo) UpdatePasswordAndRevokeSessions(ctx context.Context, email, passwordHash string) (User, error) {
+	var u User
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, `
+			UPDATE users
+			SET password_hash = @password_hash, updated_at = now()
+			WHERE lower(email) = lower(@email)
+			RETURNING `+userColumns,
+			pgx.NamedArgs{"email": email, "password_hash": passwordHash})
+		var err error
+		u, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[User])
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = @user_id", pgx.NamedArgs{"user_id": u.ID})
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	if err != nil {
-		return User{}, fmt.Errorf("updating the password: %w", err)
+		return User{}, fmt.Errorf("changing the password and revoking sessions: %w", err)
 	}
 	return u, nil
 }

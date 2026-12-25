@@ -26,19 +26,25 @@ fmt:
 architecture:
   go test -count=1 -run '^TestArchitecture' ./internal/app
 
-# Run the analyzers, check the module files, and check the format.
-# - go fix -diff fails when a Go modernizer can update the code: run
-#   go fix ./... to apply the changes.
-# - staticcheck runs all checks, the style checks (ST) included.
-# - errcheck finds an error that the code does not use. Handle the error.
-#   errcheck-exclude.txt lists the calls that may drop their error.
-# - exhaustive finds a switch on an enum type without a case for each
-#   value. A default case does not count.
-# - sloglint checks the slog calls: no global logger, snake_case keys, no
-#   mix of key-value pairs and slog.Attr, and no forbidden key.
-# - deadcode finds a function that main and the tests do not reach.
-#   Remove the function.
-# - go mod tidy -diff fails when go.mod or go.sum needs a change.
+# List the HTTP routes and their guards from the ServeMux declarations.
+routes:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  files=(internal/app/app.go)
+  for file in internal/*/http*.go; do
+    [[ "$file" == *_test.go ]] || files+=("$file")
+  done
+  awk -F '"' '
+    BEGIN {
+      format = "%-7s %-24s %-12s %-10s %s\n"
+      printf format, "METHOD", "PATTERN", "PACKAGE", "IDENTITY", "RATE LIMIT"
+    }
+    /[.]Handle\("/ && $2 != "/" {
+      split(FILENAME, path, "/")
+      split($2, route, " ")
+      printf format, route[1], route[2], path[2], ($0 ~ /RequireIdentity\(/ ? "required" : "-"), ($0 ~ /\.Limit\(/ ? "yes" : "-")
+    }
+  ' "${files[@]}"
 
 # Check the imports, Go code, modules and format.
 lint: architecture

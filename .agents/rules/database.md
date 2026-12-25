@@ -77,6 +77,12 @@ paths:
 
 ## Transactions
 
+- `user.Repo.UpdatePasswordAndRevokeSessions` owns the password reset.
+  Update the account first, then delete sessions by the returned user ID.
+  The transaction must roll back both changes on a failure. Never pass
+  a transaction to the CLI or end the sessions in a later service call.
+  Keep `TestResetPasswordRollsBackOnSessionFailure` on the real database.
+
 - **By default, a transaction stays inside one repository method.** An
   operation that needs several statements atomically is ONE repo method,
   and that method wraps the statements in `pgx.BeginFunc`. The feature
@@ -99,10 +105,14 @@ paths:
 
 ## Background Jobs
 
+- Keep the sum of the API and worker connection pools below
+  `max_connections`. Start `api worker` separately. Pass any model keys
+  the worker needs to its environment. A worker claims due messages with
+  `FOR UPDATE SKIP LOCKED`. Keep each claim and result within its lease.
+
 - The tables `queue_messages` and `queue_schedules` belong to
   `internal/platform/queue`. Only that package reads and writes them. A
-  feature sends a message only with `queue.Send` (see core.md
-  "Background Jobs").
+  feature sends a message only with `queue.Send` (see [jobs](jobs.md)).
 - **Send in the transaction of the write.** When a write must start a job,
   send the message in the same repository method and the same
   transaction. A rollback then removes the message too, and the job never
@@ -205,3 +215,13 @@ paths:
   it does not detect edits in a deployed database.
 - Mirror any value `CHECK` in Go (see `maxTextLength` in
   `internal/note/service.go`) and keep the two in sync.
+
+## Integration tests and operations
+
+- `just test` starts the `postgres-test` compose service. Override its
+  port with `POSTGRES_TEST_PORT`. Use `testdb.New(t)` for a private clone
+  of the migrated template. Its name includes the migration hash. The
+  production connection settings also apply to tests.
+- The API and worker apply migrations at startup. Both need DDL rights.
+  To use restricted runtime roles, run migrations in a separate deploy step.
+  Monitor the connection budget and test restores from a backup.

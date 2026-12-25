@@ -47,9 +47,8 @@ func (s *Service) Register(ctx context.Context, email, name, password string) (U
 	return s.repo.Insert(ctx, email, name, hash)
 }
 
-// ResetPassword replaces the password of the account with email. It
-// returns ValidationError for bad input and ErrNotFound for an unknown
-// email. It does not end the sessions of the user: auth owns them.
+// ResetPassword changes the password and ends all sessions in one operation.
+// It returns ValidationError for bad input or ErrNotFound for an unknown email.
 func (s *Service) ResetPassword(ctx context.Context, email, password string) (User, error) {
 	email, err := normalizeEmail(email)
 	if err != nil {
@@ -62,7 +61,7 @@ func (s *Service) ResetPassword(ctx context.Context, email, password string) (Us
 	if err != nil {
 		return User{}, fmt.Errorf("hashing password: %w", err)
 	}
-	return s.repo.UpdatePassword(ctx, email, hash)
+	return s.repo.UpdatePasswordAndRevokeSessions(ctx, email, hash)
 }
 
 // Authenticate checks the credentials and returns the user, or

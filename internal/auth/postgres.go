@@ -10,8 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Repo implements Repository against PostgreSQL. All session SQL lives in
-// this file.
+// Repo stores sessions in PostgreSQL.
 type Repo struct {
 	db *pgxpool.Pool
 }
@@ -23,7 +22,7 @@ func NewRepo(db *pgxpool.Pool) *Repo {
 	return &Repo{db: db}
 }
 
-// Insert implements Repository.
+// Insert creates a session and enforces the limit for its owner.
 func (r *Repo) Insert(ctx context.Context, userID, tokenHash string, ttl time.Duration, keep int) error {
 	args := pgx.NamedArgs{
 		"token_hash": tokenHash,
@@ -62,7 +61,7 @@ func (r *Repo) Insert(ctx context.Context, userID, tokenHash string, ttl time.Du
 	return nil
 }
 
-// Get implements Repository.
+// Get resolves an active session by its token hash.
 func (r *Repo) Get(ctx context.Context, tokenHash string) (Session, error) {
 	// SQL enforces expiry, in one place.
 	rows, _ := r.db.Query(ctx, `
@@ -80,7 +79,7 @@ func (r *Repo) Get(ctx context.Context, tokenHash string) (Session, error) {
 	return session, nil
 }
 
-// Delete implements Repository.
+// Delete removes the session with this token hash.
 func (r *Repo) Delete(ctx context.Context, tokenHash string) error {
 	_, err := r.db.Exec(ctx,
 		"DELETE FROM sessions WHERE token_hash = @token_hash",
@@ -91,13 +90,7 @@ func (r *Repo) Delete(ctx context.Context, tokenHash string) error {
 	return nil
 }
 
-// DeleteByUser implements Repository.
-func (r *Repo) DeleteByUser(ctx context.Context, userID string) error {
-	_, err := r.db.Exec(ctx, "DELETE FROM sessions WHERE user_id = @user_id", pgx.NamedArgs{"user_id": userID})
-	return err
-}
-
-// DeleteExpired implements Repository.
+// DeleteExpired removes at most limit expired sessions.
 func (r *Repo) DeleteExpired(ctx context.Context, limit int) (int, error) {
 	tag, err := r.db.Exec(ctx, `
 		DELETE FROM sessions WHERE token_hash IN (

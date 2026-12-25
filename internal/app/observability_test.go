@@ -190,6 +190,9 @@ func TestErrorsAreNeverSilent(t *testing.T) {
 	if findRecord(records, "model call", map[string]any{"outcome": "error"}) == nil {
 		t.Errorf("no model call record with the outcome error: %v", records)
 	}
+	if got := reg.Value("model_calls_total", "systemone", "fake/uniform", "error"); got != 1 {
+		t.Errorf("failed model calls = %v, want 1", got)
+	}
 	if got := reg.Value("log_records_total", "error") - errorsBefore; got != 1 {
 		t.Errorf("log_records_total{error} = %v, want 1", got)
 	}

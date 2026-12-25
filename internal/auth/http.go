@@ -7,8 +7,7 @@ import (
 	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/web"
 )
 
-// Routes registers the endpoints that auth owns. Only logout is pure
-// session work; login lives in the user feature.
+// Routes registers logout. The user feature owns login.
 func Routes(mux *http.ServeMux, logger *slog.Logger, sessions *Service) {
 	mux.Handle("POST /logout", web.E(logger, handleLogout(sessions)))
 }

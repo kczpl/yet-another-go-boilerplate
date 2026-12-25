@@ -61,22 +61,24 @@ func importViolation(module, file, dep string) string {
 	pkg, name := path.Dir(file), path.Base(file)
 	test := strings.HasSuffix(name, "_test.go")
 	local, ok := strings.CutPrefix(dep, module+"/")
+	driver := driverModule != "" && inPackage(dep, driverModule)
+	sql := inPackage(dep, "database/sql")
+	if sql && driverModule == "" {
+		return "keep SQL on the database branches"
+	}
+	if isFeature(pkg) {
+		storage := driver || sql || inPackage(local, "internal/platform/database")
+		if storage && (driverPrefix == "" || !strings.HasPrefix(name, driverPrefix)) {
+			return "keep storage imports in the database adapter"
+		}
+		if reason := featureViolation(pkg, name, dep, local); !test && reason != "" {
+			return reason
+		}
+	}
 	if !ok {
 		host, _, _ := strings.Cut(dep, "/")
-		if driverModule == "" && (dep == "database/sql" || strings.HasPrefix(dep, "database/sql/")) {
-			return "keep SQL on the database branches"
-		}
-		driver := driverModule != "" && (dep == driverModule || strings.HasPrefix(dep, driverModule+"/"))
 		if strings.Contains(host, ".") && !driver {
 			return "use the standard library or the project database driver"
-		}
-		if isFeature(pkg) {
-			if (driver || dep == "database/sql") && !strings.HasPrefix(name, driverPrefix) {
-				return "keep the database driver in " + driverPrefix + "*.go"
-			}
-			if !test && dep == "net/http" && strings.HasPrefix(name, "service") && pkg != "internal/auth" {
-				return "keep HTTP in http*.go"
-			}
 		}
 		return ""
 	}
@@ -92,8 +94,6 @@ func importViolation(module, file, dep string) string {
 		return ""
 	case pkg == "internal/testdb" && local == "migrations":
 		return ""
-	case isFeature(pkg) && !test && strings.HasPrefix(name, "service") && (local == "internal/platform/database" || local == "internal/platform/web"):
-		return "keep the database and HTTP adapters out of services"
 	case isFeature(pkg) && (strings.HasPrefix(local, "internal/platform/llm/") || strings.HasPrefix(local, "internal/platform/systemone/")):
 		return "inject the provider interface in internal/app"
 	case strings.HasPrefix(local, "internal/platform/"):
@@ -103,6 +103,27 @@ func importViolation(module, file, dep string) string {
 	default:
 		return "wire features in internal/app"
 	}
+}
+
+func inPackage(dep, root string) bool {
+	return dep == root || strings.HasPrefix(dep, root+"/")
+}
+
+func featureViolation(pkg, name, dep, local string) string {
+	switch {
+	case dep == "os" || inPackage(local, "internal/platform/config"):
+		return "inject configuration from internal/app"
+	case strings.HasPrefix(name, "http"):
+		return ""
+	case pkg == "internal/auth" && name == "middleware.go":
+		return ""
+	case pkg == "internal/auth" && name == "service.go" && dep == "net/http":
+		// The session service owns the cookie.
+		return ""
+	case inPackage(dep, "net/http") || inPackage(local, "internal/platform/web"):
+		return "keep HTTP in http*.go"
+	}
+	return ""
 }
 
 func isFeature(pkg string) bool {
@@ -118,6 +139,20 @@ func TestArchitectureRules(t *testing.T) {
 	}{
 		{"internal/cart/http.go", module + "/internal/auth", true},
 		{"internal/cart/service.go", module + "/internal/user", false},
+		{"internal/cart/http.go", "net/http", true},
+		{"internal/cart/http.go", module + "/internal/platform/web", true},
+		{"internal/cart/checkout.go", "net/http", false},
+		{"internal/cart/cart.go", "net/http/httptest", false},
+		{"internal/cart/cart_test.go", "net/http/httptest", true},
+		{"internal/cart/cart.go", module + "/internal/platform/web", false},
+		{"internal/cart/http.go", module + "/internal/platform/database", false},
+		{"internal/cart/cart.go", "database/sql/driver", false},
+		{"internal/cart/service.go", "os", false},
+		{"internal/cart/http.go", module + "/internal/platform/config", false},
+		{"internal/auth/service.go", "net/http", true},
+		{"internal/auth/service.go", module + "/internal/platform/web", false},
+		{"internal/auth/middleware.go", module + "/internal/platform/web", true},
+		{"internal/auth/identity.go", "net/http", false},
 		{"internal/cart/service.go", "net/http", false},
 		{"internal/cart/service_test.go", "database/sql", false},
 		{"internal/cart/service.go", module + "/internal/platform/llm/anthropic", false},
@@ -148,11 +183,13 @@ func TestArchitectureDriver(t *testing.T) {
 		return
 	}
 	for _, suffix := range []string{".go", "_test.go"} {
-		if importViolation(module, "internal/cart/service"+suffix, driverModule) == "" {
-			t.Errorf("service%s accepts the driver", suffix)
-		}
-		if reason := importViolation(module, "internal/cart/"+driverPrefix+suffix, driverModule); reason != "" {
-			t.Error(reason)
+		for _, dep := range []string{driverModule, "database/sql", module + "/internal/platform/database"} {
+			if importViolation(module, "internal/cart/service"+suffix, dep) == "" {
+				t.Errorf("service%s accepts %s", suffix, dep)
+			}
+			if reason := importViolation(module, "internal/cart/"+driverPrefix+suffix, dep); reason != "" {
+				t.Error(reason)
+			}
 		}
 	}
 }

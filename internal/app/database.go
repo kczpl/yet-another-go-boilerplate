@@ -21,13 +21,13 @@ func New(logger *slog.Logger, cfg config.Config, db *database.DB, models Models,
 
 // AddUser creates an account and prints its generated password once.
 func AddUser(ctx context.Context, db *database.DB, email, name string, stdout io.Writer) error {
-	return addUser(ctx, newRepositories(db), email, name, stdout)
+	return addUser(ctx, user.NewService(user.NewRepo(db)), email, name, stdout)
 }
 
 // ResetPassword gives an account a new password, ends its sessions, and
 // prints the password once.
 func ResetPassword(ctx context.Context, db *database.DB, email string, stdout io.Writer) error {
-	return resetPassword(ctx, newRepositories(db), email, stdout)
+	return resetPassword(ctx, user.NewService(user.NewRepo(db)), email, stdout)
 }
 
 func newRepositories(db *database.DB) repositories {

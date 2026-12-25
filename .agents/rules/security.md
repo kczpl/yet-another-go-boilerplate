@@ -23,8 +23,7 @@ purpose.
 - The database stores only the SHA-256 hash of a token. Never store or
   log a raw token. A database leak must not let an attacker hijack a
   session.
-- SQL enforces expiry (`expires_at > now()` in the session query,
-  `internal/auth/postgres.go`). Do not check expiry in Go alone.
+- Each adapter must reject expired sessions in SQL.
 - The cookie flags are fixed. Outside development the cookie is
   `__Host-session_id` with `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`,
   and no `Domain`. The browser then refuses the cookie over plain HTTP and
@@ -32,12 +31,7 @@ purpose.
   it uses `session_id` without `Secure`. Do not weaken these flags.
 - A user keeps at most `maxSessionsPerUser` (10) sessions. `auth.Repo.Insert`
   removes the oldest sessions in the same transaction as the insert, so
-  logins cannot fill the table. The transaction locks the user row
-  before the insert, so concurrent logins for one user take turns.
-- The hourly job `auth.delete_expired_sessions` (`internal/auth/jobs.go`)
-  removes the expired sessions in batches of 1000. SQL rejects an expired
-  session also when the worker does not run; the job only keeps the table
-  small.
+  logins cannot fill the table. Enforce the cap under concurrent writes.
 - Accept the session token only from the cookie — never from a query
   parameter, a header, or a form field.
 
@@ -62,22 +56,21 @@ purpose.
   code you control. Never expose Register as an open endpoint.
 - There is no reset page. `cmd/api resetpassword <email>` sets a new
   password and ends all sessions of the user (`internal/app/accounts.go`).
-  A new way to change a password must also call `auth.Service.EndAll`.
+  Use `user.Repository.UpdatePasswordAndRevokeSessions` for every reset.
+  Commit both writes in one transaction. Print the result only after
+  commit. Report an output failure without the generated password. The
+  account change persists, so the operator must reset the password again.
 - Both commands generate the password with `crypto/rand` and print it once
   to stdout. Never log a password; never accept one as a CLI argument
   (shell history).
 
 ## Input and Output
 
-- Bind external values as SQL parameters. Feature repositories use
-  `pgx.NamedArgs`; small fixed queries in platform and testdb may use `$1`.
-  Constant SQL fragments, such as a column list, may be concatenated.
-  Never interpolate user input into SQL. Testdb quotes generated database
-  names and names read from the database catalog with `pgx.Identifier`.
-- Every handler that reads form fields calls `r.ParseForm()` first and
+- Bind external values as SQL parameters in each database adapter.
+- Every handler that reads form fields calls `web.ParseForm(r)` first and
   returns `web.BadRequest` on failure. This is where the body cap surfaces
   for form input. Handlers that use only the path need not parse a form.
-- Reject invalid UTF-8 and NUL in text sent to PostgreSQL.
+- Reject invalid UTF-8 and NUL in text sent to storage.
 - Validate and cap all user input in the service layer (lengths, allowed
   values). Database `CHECK` constraints are the backstop, not the first
   line of defense.
@@ -142,7 +135,7 @@ purpose.
 ## Debug Listener
 
 - `DEBUG_ADDR` starts `/metrics`, pprof, and expvar on a second listener
-  (`internal/platform/debug/debug.go`) in the API and in the worker. `Config.Validate` accepts only a loopback address
+  (`internal/platform/debug/debug.go`) on application branches. `Config.Validate` accepts only a loopback address
   (`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`). The profiles show memory contents
   and internal state, so never expose this listener through the proxy or a
   published container port. Reach it with `kubectl port-forward` or SSH.
@@ -191,12 +184,9 @@ purpose.
   adapters return only the status code, and an error event of a stream
   becomes a fixed message. Never log keys. Do not log prompts, states, or
   answers: they can hold private text.
-- `DATABASE_URL` and `LOCAL_LLM_URL` can hold a password. A config error does not repeat the
+- URLs such as `LOCAL_LLM_URL` and `DATABASE_URL` can hold a password. A config error does not repeat the
   URL.
-- A job payload holds ids and small values, never a key, a password, a
-  token, a prompt, or private text. The worker never logs a payload. The
-  log and the `last_error` of a dead letter (`queue_messages`) get the
-  error of a failed run, so keep private text out of job errors.
+- Keep secrets and user text out of job payloads, errors and logs.
 
 ## Not Included — Add Before Production
 
@@ -208,7 +198,7 @@ them before you expose the app publicly:
   Set `CLIENT_IP_HEADER` for that proxy.
 - **Limits for many replicas.** The login limit is per process. With many
   replicas, or for limits per account, move the counters to a shared store
-  (PostgreSQL or the proxy).
+  (storage or the proxy).
 - **Limits on other endpoints.** Only `POST /login`, `POST /chat`, and
   `POST /triage` have a limit in the app. Add a general request limit at
   the proxy.
@@ -217,21 +207,9 @@ them before you expose the app publicly:
   tokens per day), and set a spend limit at each provider. Set
   `LLM_MODEL` and `SYSTEMONE_MODEL` to real models, or remove
   `internal/chat` and `internal/triage`.
-- **A worker deployment.** Run `api worker` as its own deployment with a
-  stop grace period of at least 15 s. Many replicas share the messages.
-  Without a worker, the messages wait, and the expired sessions stay in
-  the table.
-- **Metrics collection and tracing.** The app has structured logs,
-  probes, and `/metrics`, pprof, and expvar on the loopback debug
-  listener (observability.md). Scrape `/metrics` with an agent next to
-  the process (a sidecar or a node agent), never through the proxy. Add
-  tracing as the deployment needs it. Alert on
-  `log_records_total{level="error"}`, on the `message failed; it goes to the
-  dead letter queue` log record (ERROR), or on new rows with a `dead_at`
-  in `queue_messages`. Also alert when the age of the oldest due message
-  grows: no worker runs, or the workers cannot keep up. README "Operate the
-  queue" has the queries.
-- **Backups, secret management, and monitoring of the database.**
-- **Separate database roles.** The app and the worker apply migrations
-  at startup, so their database role needs DDL rights. To run them with a
-  role without DDL rights, move the migrations to a separate deploy step.
+- Protect database files, backups and secrets. Test a restore. Follow
+  the branch [database rules](database.md) for access and migrations.
+  Keep debug listeners private. Scrape metrics locally. Monitor job
+  failures and queue age. See [jobs](jobs.md) for worker deployment.
+- Check the production guide and deployment rules of the selected
+  application branch before release.
