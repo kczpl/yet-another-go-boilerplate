@@ -15,6 +15,31 @@ import (
 // value is arbitrary but must be unique on the server.
 const migrateLockID = 776_012_345
 
+// CheckMigrations only reads the migration ledger. Require every embedded
+// filename, including late arrivals, and tolerate newer files in a rolling deploy.
+func CheckMigrations(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error {
+	files, err := fs.Glob(fsys, "*.sql")
+	if err != nil {
+		return fmt.Errorf("listing migrations: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var missing string
+	err = pool.QueryRow(ctx, `
+ SELECT COALESCE((
+  SELECT unnest($1::text[]) AS filename
+  EXCEPT SELECT filename FROM schema_migrations
+  ORDER BY filename LIMIT 1
+ ), '')`, files).Scan(&missing)
+	if err != nil {
+		return fmt.Errorf("reading schema_migrations: %w", err)
+	}
+	if missing != "" {
+		return fmt.Errorf("pending migration %s", missing)
+	}
+	return nil
+}
+
 // Migrate applies each new *.sql file from fsys in lexical order, one
 // transaction per file. It records applied filenames in schema_migrations.
 // Migrations are append-only: never edit an applied file.

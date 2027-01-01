@@ -20,8 +20,9 @@ application branches. Keep setup local and failures easy to diagnose.
 | Authenticated workflows and commands | `app.New` and the real services in `internal/app` on each application branch. |
 | Logs and metrics | Inspect structured fields, counts and labels. Test failures and the absence of private data. |
 
-- For each protected route extend `TestProtectedRoutesWithoutSession`
-  for browser and htmx requests. Check redirects, headers and status.
+- `TestProtectedRoutesWithoutSession` discovers literal routes and checks
+  redirects, headers and status for browser and htmx requests. Give a
+  reason for each public exception. Add samples for new path parameters.
   Cover plain forms, htmx swaps, invalid input and foreign IDs. Validation
   must prevent the write. A form may need a read to render its page.
 - Check transactions with a real failure after the first write. Verify

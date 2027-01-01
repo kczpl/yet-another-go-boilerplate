@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -117,4 +118,32 @@ type cancelFS struct {
 func (f cancelFS) ReadFile(name string) ([]byte, error) {
 	f.cancel()
 	return f.MapFS.ReadFile(name)
+}
+
+func TestCheckMigrationsReadsEveryFilename(t *testing.T) {
+	t.Parallel()
+	pool := testdb.New(t)
+	files := fstest.MapFS{"9002_probe.sql": {Data: []byte("SELECT 1")}}
+	if err := database.Migrate(t.Context(), pool, files); err != nil {
+		t.Fatal(err)
+	}
+	files["9001_late.sql"] = &fstest.MapFile{Data: []byte("SELECT 1")}
+	for range 2 {
+		if err := database.CheckMigrations(t.Context(), pool, files); err == nil || !strings.Contains(err.Error(), "9001_late.sql") {
+			t.Fatalf("missing migration: %v", err)
+		}
+	}
+	if err := database.Migrate(t.Context(), pool, files); err != nil {
+		t.Fatal(err)
+	}
+	delete(files, "9002_probe.sql")
+	if err := database.CheckMigrations(t.Context(), pool, files); err != nil {
+		t.Fatalf("older binary: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), "DROP TABLE schema_migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CheckMigrations(t.Context(), pool, files); err == nil {
+		t.Fatal("missing ledger accepted")
+	}
 }

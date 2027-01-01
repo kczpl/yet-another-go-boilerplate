@@ -61,13 +61,13 @@ The summary records:
 
 | `msg` | Level | Keys |
 |---|---|---|
-| `request` | INFO | `method`, `route`, `path`, `status`, `duration_ms`, `bytes`, `db_queries`, `db_ms` |
+| `request` | INFO | `method`, `route`, `status`, `duration_ms`, `bytes`, `db_queries`, `db_ms` |
 | `slow request` | WARN | the same keys; the request took 1 s or more (not an event stream) |
-| `request error` | ERROR | `method`, `path`, `status`, `error`; a 5xx or an error with an internal cause |
+| `request error` | ERROR | `method`, `status`, `error_type`; a 5xx or an error with an internal cause |
 | `message done` | INFO | `duration_ms`, `db_queries`, `db_ms` |
 | `message stopped; it returns to the queue` | INFO | `duration_ms`, `db_queries`, `db_ms` |
-| `message failed; it will retry` | WARN | `duration_ms`, `db_queries`, `db_ms`, `error`, `retry_in_ms` |
-| `message failed; it goes to the dead letter queue` | ERROR | `duration_ms`, `db_queries`, `db_ms`, `error` |
+| `message failed; it will retry` | WARN | `duration_ms`, `db_queries`, `db_ms`, `error_type`, `retry_in_ms` |
+| `message failed; it goes to the dead letter queue` | ERROR | `duration_ms`, `db_queries`, `db_ms`, `error_type` |
 | `model call` | INFO | `kind`, `model`, `outcome`, `duration_ms`, `input_tokens`, `output_tokens`, and `first_text_ms` + `stop_reason` (LLM) or `model_version` + `questions` (System One) |
 | `process failed` | ERROR | `error` for a command or a server failure after the logger starts |
 | `slow query` | WARN | `sql`, `duration_ms`, `failed` and PostgreSQL `rows` at 100 ms or more |
@@ -76,6 +76,8 @@ The summary records:
 - `route` is the pattern of the mux, for example `POST /notes/{id}/delete`.
   The route `/` is the catch-all 404. `unmatched` means that no mux
   matched, for example a CSRF rejection.
+- `db_pool_wait_ms` is optional. It sums the time to acquire connections
+  for a request on a driver with a pool tracer. It can include connection setup.
 - `db_queries` and `db_ms` count the queries of one request or one
   message. A high count shows an N+1 problem. A large `db_ms` shows that
   the database caused the delay.
@@ -93,6 +95,8 @@ The summary records:
   snake_case (sloglint checks it).
 - Log each duration as a number with `logging.Millis(d)` under a key that
   ends in `_ms`. Never log a `time.Duration` or a duration string.
+- Log route patterns and error types. Omit raw paths, query strings, panic values
+  and error text in requests and jobs. Join records by request or message ID.
 - On a request path or in a job, log with the `*Context` methods, so the
   record gets `request_id` or `message_id`.
 - Levels: ERROR means that a person must act. WARN means a recoverable

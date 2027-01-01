@@ -50,11 +50,22 @@ Built on two references:
 
 ## Quickstart
 
+Run `just setup` once after `git init`. It keeps an existing `.env` and
+prints the selected API and debug ports for a new file. Linked Git
+worktrees get separate Compose projects. Use the printed HTTP port in
+the examples below. A check at setup time cannot reserve a port against
+other applications that start later.
+
+GitHub Actions runs the checks and race tests on pushes and pull requests.
+The separate budget step reports slow requests as warnings on hosted
+runners. Query, allocation and size limits still fail the run. Use
+`just budget` locally to enforce the latency limits too.
+
 Use the Go version in `go.mod` and install [just](https://github.com/casey/just).
 If you use mise or asdf, `.tool-versions` selects the same Go version.
 
 ```bash
-cp .env.example .env
+just setup
 just compose                                # full stack in Docker, or:
 docker compose up postgres -d && just app   # the app on the host
 just worker                                 # the background jobs (another terminal)
@@ -124,7 +135,7 @@ the code easy to read for a person and easy to change for a coding agent.
 
 ```
 cmd/api/            main: config → pool → migrate → app.New → server; subcommands: migrate, adduser, resetpassword, worker
-migrations/         embedded SQL migrations, applied on startup (append-only, timestamp-named)
+migrations/         embedded SQL migrations, applied by default at startup (append-only, timestamp-named)
 internal/
   platform/         shared infrastructure — features import it, it imports no feature
     config/         common settings and database configuration
@@ -193,7 +204,7 @@ error into one log line and one response:
 | A handler returns | The client gets |
 |---|---|
 | `web.BadRequest("…")`, `web.NotFound("…")` | 400 or 404 with that message |
-| any other error | an opaque 500; the log has the real error |
+| any other error | an opaque 500 with the error type and request ID in logs |
 
 A validation error is not an error response. The handler renders the form
 again with status 422, the message, and the submitted values. Clients that
@@ -222,6 +233,17 @@ Run `just architecture` after you add a package. It reports the source
 line for a feature that imports another feature, a platform package that
 imports a feature, or a feature that uses the database driver outside
 its repository. It also checks test imports and third-party packages.
+
+### Migration roles
+
+By default `MIGRATION_MODE=auto` applies pending files at startup. For separate
+roles, run `api migrate` once with the owner connection before starting the
+new release. Set `MIGRATION_MODE=check` for the API, worker and application
+commands. Give their role SELECT on `schema_migrations` and the required
+data and sequence grants. Check mode needs no CREATE privilege or migration
+lock. It fails startup on a missing file or unreadable ledger, and allows
+extra files from newer versions. Keep migrations backward compatible during
+rollouts. An explicit `api migrate` always applies files, even in check mode.
 
 ### Database constraints
 
@@ -548,7 +570,7 @@ the `Jobs` function of each feature. It is the wiring point of the jobs, as
   replicas below `max_connections` of PostgreSQL.
 - **Payloads and logs.** Store ids in a payload, not secrets or private
   text. The worker logs the message id, the type, the retry count, and the
-  error, never the payload. `last_error` stores the error text, so keep
+  error type. The log omits the message and payload. `last_error` stores the error text, so keep
   private text out of the handler errors.
 
 ### Operate the queue
@@ -608,6 +630,11 @@ job message, and each model call writes one summary record:
 {"level":"INFO","msg":"request","service":"api","route":"GET /notes","status":200,
  "duration_ms":0.59,"bytes":5120,"db_queries":2,"db_ms":0.41,"request_id":"FFRO…","user_id":"0199…"}
 ```
+
+When a request acquires PostgreSQL connections, `db_pool_wait_ms` sums
+the time spent acquiring them, including connection setup and failed
+attempts. Compare it with `db_ms` (SQL time). Concurrent operations can
+overlap. These totals need not add up to the request duration.
 
 A query of 100 ms or more writes a `slow query` warning with its SQL
 (never its arguments). A request of 1 s or more writes `slow request`. An
@@ -733,6 +760,7 @@ stops the startup on a bad value.
 | Variable | Default | Notes |
 |---|---|---|
 | `ENVIRONMENT` | `production` | `development`, `staging`, or `production`. Unset means production: `DATABASE_URL` is required, the cookie is `Secure`, and HSTS is on. The `just` host recipes default to `development`. |
+| `MIGRATION_MODE` | `auto` | Apply pending migrations or use `check` to verify the ledger without DDL. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. `debug` also logs every SQL query. |
 | `LOG_FORMAT` | `text` in development, else `json` | `json` or `text`. |
 | `LOG_FILE` | – | Also write each record as a JSON line to this file. It starts empty at each start. `just app` uses `.logs/api.jsonl`. |
@@ -758,7 +786,7 @@ The shared `justfile` imports the commands for this database from
 ```bash
 just app / compose / build / fmt / lint / types / complexity / test / ci
 just worker                           # run the background jobs on the host
-just migrate                          # apply migrations (startup does this too)
+just migrate                          # apply migrations even in check mode
 just makemigration create_toys_table  # new migration file (timestamp-named)
 just adduser bob@example.com "Bob"    # create an account, prints the password
 just resetpassword bob@example.com    # new password for a lost one, ends all sessions

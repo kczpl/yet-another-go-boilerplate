@@ -193,7 +193,9 @@ paths:
 
 ## Migrations
 
-- Embedded in `migrations/` and applied on startup and by `testdb`, in
+- With separate roles, run `api migrate` as owner and set `MIGRATION_MODE=check`
+  for API and worker. Check only reads the filenames in `schema_migrations`.
+- Embedded in `migrations/` and applied by default on startup and by `testdb`, in
   lexical filename order, each file in one transaction, under an advisory
   lock (`internal/platform/database/migrate.go`).
 - Create files only with `just makemigration <name>` — it prefixes a UTC

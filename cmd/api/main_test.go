@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kczpl/yet-another-go-boilerplate/internal/testdb"
 )
@@ -30,6 +31,32 @@ func testEnv(t *testing.T) func(string) string {
 			return url
 		}
 		return ""
+	}
+}
+
+func TestCheckModeBlocksBothProcessesOnAPendingFile(t *testing.T) {
+	t.Parallel()
+	pool := testdb.New(t)
+	// Leave the objects in place, but simulate a gap in the ledger.
+	if _, err := pool.Exec(t.Context(), "DELETE FROM schema_migrations WHERE filename=(SELECT min(filename) FROM schema_migrations)"); err != nil {
+		t.Fatal(err)
+	}
+	getenv := func(key string) string {
+		switch key {
+		case "DATABASE_URL":
+			return pool.Config().ConnString()
+		case "MIGRATION_MODE":
+			return "check"
+		}
+		return ""
+	}
+	for _, args := range [][]string{{"api"}, {"api", "worker"}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err := run(ctx, args, getenv, io.Discard)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "pending migration") {
+			t.Errorf("%v should reject the gap: %v", args, err)
+		}
 	}
 }
 

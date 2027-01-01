@@ -106,6 +106,12 @@ func TestStatsCollectQueriesAndLaterAttrs(t *testing.T) {
 	if len(attrs) != 1 || attrs[0].Key != "user_id" {
 		t.Errorf("Attrs = %v, want only user_id", attrs)
 	}
+	stats.AddPoolWait(time.Millisecond)
+	stats.AddPoolWait(2 * time.Millisecond)
+	attrs = stats.Attrs()
+	if len(attrs) != 2 || attrs[1].Key != "db_pool_wait_ms" || attrs[1].Value.Float64() != 3 {
+		t.Errorf("summary attributes = %v, want total pool time of 3ms", attrs)
+	}
 	// Code outside a request has no Stats. The calls must not fail.
 	logging.StatsFrom(t.Context()).AddQuery(time.Millisecond)
 }

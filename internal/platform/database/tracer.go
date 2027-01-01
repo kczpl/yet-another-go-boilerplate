@@ -44,6 +44,21 @@ func newTracer(logger *slog.Logger, reg *metrics.Registry) *tracer {
 	}
 }
 
+type acquireStartKey struct{}
+
+func (t *tracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if logging.StatsFrom(ctx) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, acquireStartKey{}, time.Now())
+}
+
+func (t *tracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
+	if start, ok := ctx.Value(acquireStartKey{}).(time.Time); ok {
+		logging.StatsFrom(ctx).AddPoolWait(time.Since(start))
+	}
+}
+
 type queryStartKey struct{}
 
 type queryStart struct {

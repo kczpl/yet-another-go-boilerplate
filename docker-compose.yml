@@ -14,6 +14,7 @@ services:
       HOST: 0.0.0.0
       PORT: 8080
       DATABASE_URL: postgres://app:app@postgres:5432/app
+      MIGRATION_MODE: ${MIGRATION_MODE:-auto}
       # Compose reads these values from .env.
       LLM_MODEL: ${LLM_MODEL:-}
       SYSTEMONE_MODEL: ${SYSTEMONE_MODEL:-}
@@ -42,6 +43,7 @@ services:
       ENVIRONMENT: development
       LOG_FORMAT: json
       DATABASE_URL: postgres://app:app@postgres:5432/app
+      MIGRATION_MODE: ${MIGRATION_MODE:-auto}
     # Run gives the running handlers 10s and then 2s more. The default 10s
     # stop period of Docker is too short.
     stop_grace_period: 15s

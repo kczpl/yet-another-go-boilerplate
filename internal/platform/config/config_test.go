@@ -56,3 +56,16 @@ func productionEnv() map[string]string {
 		"DATABASE_URL": "postgres://user:pass@db:5432/app",
 	}
 }
+
+func TestMigrationMode(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"", "check", "auto", "skip"} {
+		cfg := config.Load(devEnv(map[string]string{"MIGRATION_MODE": mode}))
+		if mode == "" && cfg.MigrationMode != "auto" {
+			t.Error("empty mode must retain automatic migrations")
+		}
+		if (cfg.Validate() != nil) != (mode == "skip") {
+			t.Errorf("mode %q: %v", mode, cfg.Validate())
+		}
+	}
+}

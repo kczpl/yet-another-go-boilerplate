@@ -1,6 +1,8 @@
 package database_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/url"
@@ -158,5 +160,39 @@ func TestTracerWarnsAboutSlowQueries(t *testing.T) {
 	}
 	if strings.Contains(output, `"sql":"SELECT 1"`) {
 		t.Error("a fast query has a record at level INFO")
+	}
+}
+
+func TestCanceledAcquireIsSeparateFromSQL(t *testing.T) {
+	t.Parallel()
+	base, err := url.Parse(testdb.New(t).Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := base.Query()
+	q.Set("pool_max_conns", "1")
+	base.RawQuery = q.Encode()
+	pool, err := database.Connect(t.Context(), base.String(), slog.New(slog.DiscardHandler), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	held, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	ctx, stats := logging.WithStats(t.Context())
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer cancel()
+	if _, err := pool.Exec(ctx, "SELECT 1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected acquire timeout: %v", err)
+	}
+	if n, d := stats.Queries(); n != 0 || d != 0 {
+		t.Errorf("counted an unexecuted statement: %d %v", n, d)
+	}
+	attrs := stats.Attrs()
+	if len(attrs) != 1 || attrs[0].Key != "db_pool_wait_ms" || attrs[0].Value.Float64() < 20 {
+		t.Errorf("missing pool wait: %v", attrs)
 	}
 }

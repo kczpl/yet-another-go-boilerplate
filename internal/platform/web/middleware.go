@@ -3,7 +3,6 @@ package web
 import (
 	"cmp"
 	"crypto/rand"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -101,7 +100,6 @@ func (m *HTTPMetrics) record(logger *slog.Logger, r *http.Request, rec *statusRe
 	attrs := append(stats.Attrs(),
 		slog.String("method", r.Method),
 		slog.String("route", route),
-		slog.String("path", r.URL.Path),
 		slog.Int("status", rec.status),
 		slog.Float64("duration_ms", logging.Millis(took)),
 		slog.Int64("bytes", rec.bytes),
@@ -172,6 +170,10 @@ func RecoverPanics(logger *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
+type handlerPanic struct{}
+
+func (handlerPanic) Error() string { return "handler panic" }
+
 func recoverResponse(logger *slog.Logger, w *statusRecorder, r *http.Request) {
 	cause := recover()
 	if cause == nil {
@@ -181,10 +183,10 @@ func recoverResponse(logger *slog.Logger, w *statusRecorder, r *http.Request) {
 		panic(cause)
 	}
 	if w.wroteHeader {
-		logger.ErrorContext(r.Context(), "panic after response", "error", cause)
+		logger.ErrorContext(r.Context(), "panic after response", "error_type", logging.ErrorType(handlerPanic{}))
 		panic(http.ErrAbortHandler)
 	}
-	RespondError(logger, w, r, fmt.Errorf("handler panic: %v", cause))
+	RespondError(logger, w, r, handlerPanic{})
 }
 
 // statusRecorder captures the final status code for the request log. It

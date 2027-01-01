@@ -1,4 +1,5 @@
 /maintenance export-ignore
+/.github/workflows/templates.yml export-ignore
 /.gitattributes export-ignore
 /.env export-ignore
 /.logs export-ignore

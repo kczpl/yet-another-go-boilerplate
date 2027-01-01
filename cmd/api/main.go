@@ -103,8 +103,8 @@ func start(ctx context.Context, name string, cmd command, e env) error {
 	}
 	defer pool.Close()
 
-	if err := database.Migrate(ctx, pool, migrations.FS); err != nil {
-		return fmt.Errorf("running migrations: %w", err)
+	if err := prepareSchema(ctx, pool, e.cfg.MigrationMode, name); err != nil {
+		return err
 	}
 	// Only the long-running processes serve the debug listener.
 	if e.cfg.DebugAddr != "" && (name == "api" || name == "worker") {
@@ -117,6 +117,20 @@ func start(ctx context.Context, name string, cmd command, e env) error {
 	}
 	e.pool = pool
 	return cmd(ctx, e)
+}
+
+// Only the explicit migrate command can change the schema in check mode.
+func prepareSchema(ctx context.Context, pool *pgxpool.Pool, mode, name string) error {
+	if mode == "check" && name != "migrate" {
+		if err := database.CheckMigrations(ctx, pool, migrations.FS); err != nil {
+			return fmt.Errorf("checking migrations (run api migrate with the owner role): %w", err)
+		}
+		return nil
+	}
+	if err := database.Migrate(ctx, pool, migrations.FS); err != nil {
+		return fmt.Errorf("running migrations: %w", err)
+	}
+	return nil
 }
 
 // newLogger builds the logger of the process. Each record has the service
@@ -158,7 +172,7 @@ func parseCommand(args []string) (string, command, error) {
 		if len(args) != 2 {
 			return "", nil, errors.New("usage: api migrate")
 		}
-		// run applies the migrations before every command.
+		// An explicit migrate always applies pending files.
 		return "migrate", func(_ context.Context, e env) error {
 			e.logger.Info("migrations applied")
 			return nil
