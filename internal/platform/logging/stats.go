@@ -17,11 +17,12 @@ import (
 // The methods of a nil *Stats do nothing, so code outside a request can
 // call them.
 type Stats struct {
-	mu      sync.Mutex
-	queries int
-	dbTime  time.Duration
-	route   string
-	attrs   []slog.Attr
+	mu       sync.Mutex
+	queries  int
+	dbTime   time.Duration
+	poolTime time.Duration
+	route    string
+	attrs    []slog.Attr
 }
 
 type statsKey struct{}
@@ -46,6 +47,17 @@ func (s *Stats) AddQuery(d time.Duration) {
 	s.mu.Lock()
 	s.queries++
 	s.dbTime += d
+	s.mu.Unlock()
+}
+
+// AddPoolWait records one connection acquisition, including failed attempts.
+// Keep it separate from SQL execution, which starts after acquisition.
+func (s *Stats) AddPoolWait(d time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.poolTime += d
 	s.mu.Unlock()
 }
 
@@ -83,15 +95,18 @@ func (s *Stats) Route() string {
 	return s.route
 }
 
-// Attrs returns the attributes that WithAttrs added after the start of
-// the work.
+// Attrs returns scoped attributes and any measured pool acquisition time.
 func (s *Stats) Attrs() []slog.Attr {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]slog.Attr(nil), s.attrs...)
+	attrs := append([]slog.Attr(nil), s.attrs...)
+	if s.poolTime > 0 {
+		attrs = append(attrs, slog.Float64("db_pool_wait_ms", Millis(s.poolTime)))
+	}
+	return attrs
 }
 
 func (s *Stats) addAttrs(attrs []slog.Attr) {

@@ -371,11 +371,11 @@ func (w *Worker) logResult(ctx context.Context, msg Message, r result) {
 	case r.dead:
 		outcome = "dead"
 		w.logger.ErrorContext(ctx, "message failed; it goes to the dead letter queue",
-			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime, "error", r.err)
+			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime, "error_type", logging.ErrorType(r.err))
 	default:
 		outcome = "retry"
 		w.logger.WarnContext(ctx, "message failed; it will retry",
-			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime, "error", r.err, "retry_in_ms", logging.Millis(r.delay))
+			"duration_ms", took, "db_queries", r.queries, "db_ms", dbTime, "error_type", logging.ErrorType(r.err), "retry_in_ms", logging.Millis(r.delay))
 	}
 	typ := msg.Type
 	if _, ok := w.handlers[typ]; !ok {
@@ -389,7 +389,7 @@ func (w *Worker) logResult(ctx context.Context, msg Message, r result) {
 // ctx, because the shutdown cancels the queries.
 func (w *Worker) logError(ctx context.Context, msg string, err error) {
 	if err != nil && ctx.Err() == nil {
-		w.logger.Error(msg, "error", err)
+		w.logger.Error(msg, "error_type", logging.ErrorType(err))
 	}
 }
 

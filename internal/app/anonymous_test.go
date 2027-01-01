@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -55,12 +59,7 @@ func TestProtectedRoutesWithoutSession(t *testing.T) {
 	reg := metrics.New()
 	h := newHandler(slog.New(slog.DiscardHandler), cfg, repositories{}, Models{}, reg)
 
-	for _, route := range []string{
-		"GET /me", "POST /me",
-		"GET /notes", "POST /notes", "POST /notes/{id}/delete",
-		"GET /chat", "POST /chat",
-		"GET /triage", "POST /triage",
-	} {
+	for _, route := range protectedRoutes(t) {
 		method, path, _ := strings.Cut(route, " ")
 		path = strings.ReplaceAll(path, "{id}", "0192d365-1111-7abc-90ab-123456789abc")
 		for _, tt := range []struct {
@@ -90,6 +89,65 @@ func TestProtectedRoutesWithoutSession(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Every endpoint defaults to two anonymous requests in the test above.
+// The root mux delegates "/" to the page mux, which has a 404 fallback.
+func protectedRoutes(t *testing.T) []string {
+	t.Helper()
+	public := map[string]string{
+		"GET /livez":   "liveness probe",
+		"GET /readyz":  "readiness probe",
+		"GET /static/": "public assets",
+		"GET /{$}":     "redirect to the login page",
+		"GET /login":   "sign-in page",
+		"POST /login":  "start a session",
+		"POST /logout": "clearing an absent session is safe",
+	}
+	files, err := filepath.Glob("../*/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routes []string
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		src, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for call := range ast.Preorder(src) {
+			c, ok := call.(*ast.CallExpr)
+			if !ok || len(c.Args) != 2 {
+				continue
+			}
+			sel, ok := c.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "Handle" && sel.Sel.Name != "HandleFunc") {
+				continue
+			}
+			pattern, ok := c.Args[0].(*ast.BasicLit)
+			if !ok {
+				t.Fatalf("%s: use a literal HTTP pattern", file)
+			}
+			route, err := strconv.Unquote(pattern.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if route == "/" {
+				continue
+			}
+			if public[route] != "" {
+				delete(public, route)
+				continue
+			}
+			routes = append(routes, route)
+		}
+	}
+	if len(public) > 0 {
+		t.Errorf("remove stale public exceptions: %v", public)
+	}
+	return routes
 }
 
 func TestReadiness(t *testing.T) {

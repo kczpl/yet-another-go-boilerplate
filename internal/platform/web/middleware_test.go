@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io"
 	"log/slog"
@@ -68,12 +69,16 @@ func TestPanicUsesUnifiedResponse(t *testing.T) {
 
 func TestPanicAfterWriteAbortsResponse(t *testing.T) {
 	t.Parallel()
-	logger := logging.New(io.Discard, slog.LevelInfo, logging.JSON)
+	var logs strings.Builder
+	logger := logging.New(&logs, slog.LevelInfo, logging.JSON)
 	h := web.RecoverPanics(logger, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "partial")
 		panic("private cause")
 	}))
 	defer func() {
+		if strings.Contains(logs.String(), "private cause") || !strings.Contains(logs.String(), `"error_type":`) {
+			t.Errorf("log must classify the panic without its value: %s", logs.String())
+		}
 		if got := recover(); got != http.ErrAbortHandler {
 			t.Errorf("panic = %v, want ErrAbortHandler", got)
 		}
@@ -126,8 +131,8 @@ func TestRequestLogSkipsProbes(t *testing.T) {
 	if strings.Contains(logs.String(), "livez") || strings.Contains(logs.String(), "readyz") {
 		t.Errorf("the request log contains a probe:\n%s", logs.String())
 	}
-	if !strings.Contains(logs.String(), `"path":"/login"`) {
-		t.Errorf("the request log does not contain /login:\n%s", logs.String())
+	if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), `"route":"unmatched"`) {
+		t.Errorf("want only the application request, got %s", logs.String())
 	}
 }
 
@@ -154,8 +159,11 @@ func TestRequestLogHasTheSchema(t *testing.T) {
 		t.Fatalf("parsing %q: %v", logs.String(), err)
 	}
 	want := map[string]any{
-		"msg": "request", "method": "GET", "route": "GET /notes/{id}", "path": "/notes/42",
+		"msg": "request", "method": "GET", "route": "GET /notes/{id}",
 		"status": 200.0, "bytes": 5.0, "db_queries": 1.0, "db_ms": 2.0, "user_id": "user-1",
+	}
+	if _, ok := line["path"]; ok {
+		t.Error("raw request path logged")
 	}
 	for k, v := range want {
 		if line[k] != v {
@@ -209,5 +217,43 @@ func TestAbortedResponseKeepsRequestMetrics(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), `"aborted":true`) || !strings.Contains(logs.String(), `"bytes":7`) {
 		t.Errorf("missing partial response summary in %s", logs.String())
+	}
+}
+
+func TestRequestLogsOmitPrivateValues(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"error", "stream", "panic", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			var logs strings.Builder
+			logger := logging.New(&logs, slog.LevelInfo, logging.JSON)
+			mux := http.NewServeMux()
+			mux.Handle("GET /notes/{id}", web.E(logger, func(w http.ResponseWriter, _ *http.Request) error {
+				switch mode {
+				case "stream":
+					w.WriteHeader(http.StatusOK)
+				case "panic":
+					panic("private-panic")
+				}
+				return errors.New("private-cause")
+			}))
+			h := web.LogRequests(logger, web.NewHTTPMetrics(nil), web.RecoverPanics(logger, web.RecordRoute(mux)))
+			path := "/notes/private-id?key=private-value"
+			if mode == "missing" {
+				path = "/private-missing"
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "GET", path, nil))
+			out := logs.String()
+			if strings.Contains(out, "private-") || strings.Contains(out, `"path":`) {
+				t.Errorf("raw request data in logs: %s", out)
+			}
+			id := w.Header().Get("X-Request-ID")
+			if id == "" || !strings.Contains(out, id) {
+				t.Error("request correlation lost")
+			}
+			if mode != "missing" && (!strings.Contains(out, `"error_type":`) || strings.Count(out, id) != 2) {
+				t.Errorf("expected a classified error and a correlated summary: %s", out)
+			}
+		})
 	}
 }

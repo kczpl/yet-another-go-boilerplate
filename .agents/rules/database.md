@@ -224,6 +224,9 @@ driver: it is pure Go, so the build needs no C compiler
   file exists. It also fails when the database file does not exist, so a
   wrong `DATABASE_PATH` does not give a backup of a new empty file. The copy has the mode `0600`, and `Backup` calls fsync on
   it. A failed backup removes its file, so a retry can use the same name.
+- Verify the snapshot with quick_check and foreign_key_check. Restore into
+  a fresh path with all writers stopped. A migration failure rolls back
+  only the current file. Check earlier commits before reverting the binary.
 - `backup` does not apply the migrations. The binary of a new release
   can copy the database of the old release before the deploy.
 - Never copy the live file with `cp`: the last commits can be in
@@ -231,10 +234,8 @@ driver: it is pure Go, so the build needs no C compiler
 - Run the backup from cron or a systemd timer, and move the copy off the
   host. README "Back up and restore the database" has the Docker
   commands.
-- To restore a copy, stop the app, copy the backup over the database
-  file, delete the `-wal` and `-shm` files next to it, and start the app.
-  An old WAL file can damage the restored file. Test a restore before
-  you depend on the backups.
+- Test a restore into a fresh path. Keep the old file and sidecars
+  together until you have checked the restored data.
 
 ## Constraints on application data
 

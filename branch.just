@@ -1,5 +1,9 @@
 import 'database.just'
 
+# Create a local .env with separate ports for this worktree.
+setup:
+  go run ./cmd/devsetup
+
 # Summarize the last 1000 requests by route.
 activity:
   #!/usr/bin/env bash
@@ -33,8 +37,8 @@ trace id:
   @just logs | jq -cR --arg id "$1" 'fromjson? | select(.request_id == $id or ((.message_id // "") | tostring) == $id)'
 
 # Print the metrics of the process on the debug port.
-metrics port="6060":
-  @curl -fsS "http://localhost:$1/metrics" | grep -v '^#'
+metrics port="":
+  @addr="${DEBUG_ADDR:-localhost:6060}"; curl -fsS "http://localhost:${1:-${addr##*:}}/metrics" | grep -v '^#'
 
 # Build the production binary.
 build:

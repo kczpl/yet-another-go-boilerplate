@@ -10,6 +10,8 @@ package logging
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"runtime/debug"
@@ -48,6 +50,24 @@ func New(w io.Writer, level slog.Level, format Format, copies ...io.Writer) *slo
 		handler = slog.NewMultiHandler(handlers...)
 	}
 	return slog.New(contextHandler{handler})
+}
+
+// ErrorType classifies failures without formatting messages that may
+// contain input, credentials or job payloads.
+func ErrorType(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	}
+	for {
+		cause := errors.Unwrap(err)
+		if cause == nil {
+			return fmt.Sprintf("%T", err)
+		}
+		err = cause
+	}
 }
 
 // Millis converts d to milliseconds with microsecond precision. Log every

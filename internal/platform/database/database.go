@@ -168,6 +168,12 @@ func Backup(ctx context.Context, db *sql.DB, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("creating the backup directory: %w", err)
 	}
+	// Never mix a new copy with journal files from another database.
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(path + suffix); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("backup needs an unused path without a %s sidecar", suffix)
+		}
+	}
 	// VACUUM INTO writes into an empty file and keeps its mode.
 	if err := createPrivateFile(path); err != nil {
 		return fmt.Errorf("creating the backup file: %w", err)
@@ -184,6 +190,9 @@ func Backup(ctx context.Context, db *sql.DB, path string) error {
 func writeBackup(ctx context.Context, db *sql.DB, path string) error {
 	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
 		return fmt.Errorf("writing the backup: %w", err)
+	}
+	if err := verifyBackup(ctx, path); err != nil {
+		return fmt.Errorf("verifying backup: %w", err)
 	}
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
@@ -222,4 +231,28 @@ func (c *timeColumn) Scan(src any) error {
 	}
 	*c = timeColumn(t)
 	return nil
+}
+
+// verifyBackup opens the completed snapshot read-only, without creating
+// a journal or changing its settings. The file is private to Backup.
+func verifyBackup(ctx context.Context, path string) error {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(absolute), RawQuery: "mode=ro&immutable=1"}
+	connector, err := sqlite.NewConnector(uri.String())
+	if err != nil {
+		return err
+	}
+	db := sql.OpenDB(connector)
+	defer db.Close()
+	var result string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" {
+		return fmt.Errorf("quick_check: %s", result)
+	}
+	return checkForeignKeys(ctx, db)
 }

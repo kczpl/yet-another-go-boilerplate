@@ -55,6 +55,17 @@ Built on two references:
 
 ## Quickstart
 
+Run `just setup` once after `git init`. It keeps an existing `.env` and
+prints the selected API and debug ports for a new file. Linked Git
+worktrees get separate Compose projects. Use the printed HTTP port in
+the examples below. A check at setup time cannot reserve a port against
+other applications that start later.
+
+GitHub Actions runs the checks and race tests on pushes and pull requests.
+The separate budget step reports slow requests as warnings on hosted
+runners. Query, allocation and size limits still fail the run. Use
+`just budget` locally to enforce the latency limits too.
+
 Use the Go version in `go.mod` and install [just](https://github.com/casey/just).
 If you use mise or asdf, `.tool-versions` selects the same Go version.
 
@@ -63,7 +74,7 @@ detector, which needs a C compiler such as gcc. The queue queries in
 [Operate the queue](#operate-the-queue) need the `sqlite3` CLI.
 
 ```bash
-cp .env.example .env
+just setup
 just app                             # the server and the jobs in one process; the file is data/app.db
 just adduser bob@example.com "Bob"   # in another terminal; prints a generated password, once
 ```
@@ -215,7 +226,7 @@ error into one log line and one response:
 | A handler returns | The client gets |
 |---|---|
 | `web.BadRequest("…")`, `web.NotFound("…")` | 400 or 404 with that message |
-| any other error | an opaque 500; the log has the real error |
+| any other error | an opaque 500 with the error type and request ID in logs |
 
 A validation error is not an error response. The handler renders the form
 again with status 422, the message, and the submitted values. Clients that
@@ -320,7 +331,9 @@ write at the same time. The command does not apply the migrations, so
 the binary of a new release can copy the database of the old one before
 a deploy. It fails when the file exists, and when the database file at
 `DATABASE_PATH` does not exist. Only the owner can read the
-copy (mode 0600). Never copy the live file with `cp`: the copy can miss
+copy (mode 0600). The command runs `quick_check` and `foreign_key_check`
+on the copy before reporting success. Allow time for an extra scan. Use
+a fresh path without leftover WAL, SHM or journal files. Never copy the live file with `cp`: the copy can miss
 the commits in the WAL file, or catch a write in the middle.
 
 In Docker, write the copy to a host directory that uid 65532 owns. A
@@ -344,24 +357,27 @@ copies that are older than 14 days:
 Copy the files to another machine too: a backup on the same disk does
 not survive the loss of the server.
 
-To restore a copy, stop the app, copy the backup over the database file,
-delete the `-wal` and `-shm` files next to it, and start the app. An old
-WAL file can damage the restored file. On the host:
+Stop every process using the database before restoring. Keep the current
+file and all its sidecars together for recovery. On the host, use a fresh
+directory and point `DATABASE_PATH` at the restored file before restarting.
 
 ```bash
-cp backups/app-2026-12-05.db data/app.db
-rm -f data/app.db-wal data/app.db-shm
+mkdir -m 700 data/restore-1 &&
+  install -m 600 backups/app-2026-12-05.db data/restore-1/app.db
 ```
 
-The image has no shell, so in Docker a small image does the copy.
-`docker volume ls` shows the name of the volume:
+For Docker, stop the app and restore into a fresh volume. Mount the new
+volume at `/data` in Compose and recreate the service with the compatible
+image. Verify the migration ledger and a known row before resuming writes.
 
 ```bash
 docker compose stop api
-docker run --rm -v <project>_app_data:/data -v /srv/app-backups:/backups busybox sh -c \
-  'cp /backups/app-2026-12-05-0300.db /data/app.db && rm -f /data/app.db-wal /data/app.db-shm && chown 65532:65532 /data/app.db'
-docker compose start api
+docker volume create app_restore_1
+docker run --rm -v app_restore_1:/data -v /srv/app-backups:/backups:ro busybox sh -ec \
+  'mkdir /data/restored && cp /backups/app-2026-12-05-0300.db /data/restored/app.db && chmod 600 /data/restored/app.db && chown -R 65532:65532 /data/restored'
 ```
+
+Set `DATABASE_PATH=/data/restored/app.db` in the container.
 
 Test a restore before you depend on the backups.
 
@@ -690,7 +706,7 @@ these points in mind:
   and the rate limits count in the memory of the process.
 - **Payloads and logs.** Store ids in a payload, not secrets or private
   text. The worker logs the message id, the type, the retry count, and
-  the error, never the payload. `last_error` stores the error text, so
+  the error type. The log omits the message and payload. `last_error` stores the error text, so
   keep private text out of the handler errors.
 
 ### Operate the queue
@@ -1022,7 +1038,7 @@ docker compose logs -f api
 - The backup runs with the old image, before the new release changes
   the schema. `docker compose images` shows the image name.
 - The new process applies the migrations at startup. Each file runs in
-  one transaction. A file that fails changes nothing, but the process
+  one transaction. A failure rolls back only that file. The process
   exits, and the restart policy starts it again in a loop. The log
   shows the error of the file.
 - To go back, start the previous image:
@@ -1032,10 +1048,10 @@ docker compose logs -f api
   docker compose up -d --no-build
   ```
 
-  The old release works after a failed migration, because the
-  database did not change. After a good migration, the old release
-  works only when the change keeps the old columns. Otherwise restore
-  the pre-deploy backup: it does not have the writes after the deploy.
+  A failure rolls back only that file. Earlier files stay committed.
+  Inspect `schema_migrations` and check compatibility before starting an
+  older image. Fix the pending file and retry, or restore a tested
+  pre-deploy copy. Restoring loses subsequent writes.
 - The build of the SQLite driver needs much memory. In a container with
   1 CPU and 1 GB, it used all the memory and took 40 s. On a small VPS,
   add swap, or build the image on another machine.
@@ -1138,7 +1154,8 @@ sudo install -m 755 /tmp/app /usr/local/bin/app
 sudo systemctl restart app
 ```
 
-To go back, copy `app.previous` over `app` and restart. A failed
-migration changes nothing, as in Docker. systemd stops the restarts
+Check the applied migrations before reverting to `app.previous`. Earlier
+files remain committed if a later file fails. Use a compatible binary
+or restore the pre-deploy copy. systemd stops the restarts
 after 5 failures in 10 s, and `systemctl status app` shows the error.
 

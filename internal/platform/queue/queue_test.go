@@ -504,13 +504,13 @@ func TestLogsOmitThePayload(t *testing.T) {
 	var logs logBuffer
 	w := newWorker(db, newClock(), &logs)
 	w.Handle("test.private", time.Minute, func(context.Context, queue.Message) error {
-		return queue.Permanent(errors.New("boom"))
+		return queue.Permanent(errors.New("private-cause"))
 	})
 	id := send(t, db, "test.private", map[string]string{"note": "private-value"})
 	runDue(t, w, 1)
 	out := logs.String()
-	if strings.Contains(out, "private-value") {
-		t.Errorf("log contains the payload:\n%s", out)
+	if strings.Contains(out, "private-value") || strings.Contains(out, "private-cause") || !strings.Contains(out, `"error_type":`) {
+		t.Errorf("want only the error type:\n%s", out)
 	}
 	for _, want := range []string{`"message_type":"test.private"`, `"message_id":` + jsonInt(id), `"message_retries":0`} {
 		if !strings.Contains(out, want) {

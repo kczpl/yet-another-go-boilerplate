@@ -482,3 +482,38 @@ func TestTracerCountsALateRowErrorOnce(t *testing.T) {
 		t.Errorf("queries = %d, want 1", n)
 	}
 }
+
+func TestBackupRejectsOrphanRows(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	// Simulate data imported by a process that disabled foreign key checks.
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, stmt := range []string{"PRAGMA foreign_keys=OFF", "CREATE TABLE parent(id INTEGER PRIMARY KEY)", "CREATE TABLE child(ref INTEGER REFERENCES parent(id))", "INSERT INTO child VALUES(42)"} {
+		if _, err := conn.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "copy.db")
+	if err := database.Backup(t.Context(), db, path); err == nil || !strings.Contains(err.Error(), "child") {
+		t.Fatalf("expected broken reference in copy, got %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unverified copy left behind: %v", err)
+	}
+}
+
+func TestBackupDoesNotReuseJournalFiles(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	path := filepath.Join(t.TempDir(), "copy.db")
+	if err := os.WriteFile(path+"-wal", []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Backup(t.Context(), db, path); err == nil {
+		t.Error("accepted a stale WAL")
+	}
+}

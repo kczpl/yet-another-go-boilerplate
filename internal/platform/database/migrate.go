@@ -87,9 +87,11 @@ func applyMigration(ctx context.Context, conn *sql.Conn, fsys fs.FS, file string
 }
 
 // checkForeignKeys returns an error when a row refers to a missing row.
-func checkForeignKeys(ctx context.Context, tx *sql.Tx) error {
+func checkForeignKeys(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) error {
 	var table, parent string
-	err := tx.QueryRowContext(ctx,
+	err := db.QueryRowContext(ctx,
 		`SELECT "table", parent FROM pragma_foreign_key_check() LIMIT 1`,
 	).Scan(&table, &parent)
 	if errors.Is(err, sql.ErrNoRows) {

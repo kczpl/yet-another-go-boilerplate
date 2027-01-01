@@ -156,3 +156,27 @@ func (f cancelFS) ReadFile(name string) ([]byte, error) {
 	f.cancel()
 	return f.MapFS.ReadFile(name)
 }
+
+func TestMigrateKeepsEarlierFilesAndResumes(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	files := fstest.MapFS{
+		"9001_first.sql":  {Data: []byte("CREATE TABLE probe (id INTEGER PRIMARY KEY); INSERT INTO probe VALUES(1)")},
+		"9002_second.sql": {Data: []byte("INSERT INTO probe VALUES(2); INSERT INTO missing VALUES(3)")},
+	}
+	if err := database.Migrate(t.Context(), db, files); err == nil {
+		t.Fatal("broken second migration succeeded")
+	}
+	if count(t, db, "SELECT count(*) FROM probe") != 1 || count(t, db, "SELECT count(*) FROM schema_migrations WHERE filename IN ('9001_first.sql', '9002_second.sql')") != 1 {
+		t.Fatal("expected only the first file to commit")
+	}
+	files["9002_second.sql"].Data = []byte("INSERT INTO probe VALUES(2)")
+	for range 2 {
+		if err := database.Migrate(t.Context(), db, files); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count(t, db, "SELECT count(*) FROM probe") != 2 {
+		t.Fatal("retry must apply the corrected file once")
+	}
+}

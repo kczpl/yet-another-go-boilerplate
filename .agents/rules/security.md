@@ -162,11 +162,11 @@ purpose.
 ## Errors, Logs, Secrets
 
 - Unexpected errors are returned from handlers and end in
-  `web.RespondError`: it logs the real error and sends an opaque 500.
+  `web.RespondError`: it logs the error type and sends an opaque 500.
   Never put internal details in a response.
 - Only `ValidationError` text, conflict sentinels, and `web.HTTPError.Msg`
   are safe to render to users. Keep internal detail in `HTTPError.Err` —
-  it goes only to the log.
+  the value stays out of responses and request logs.
 - Never log passwords, password hashes, raw tokens, session cookies, or
   SQL arguments. Hashes remain sensitive. Debug traces omit SQL arguments
   and driver error payloads. Operational errors are logged at the boundary.

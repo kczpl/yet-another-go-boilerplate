@@ -150,13 +150,13 @@ func TestRequestRecordsNameTheRoute(t *testing.T) {
 		{"/notes", 403, "unmatched"},
 	}
 	for _, tt := range tests {
-		rec := findRecord(records, "request", map[string]any{"path": tt.path, "status": tt.status})
+		rec := findRecord(records, "request", map[string]any{"route": tt.route, "status": tt.status})
 		if rec == nil {
 			t.Errorf("no request record for %s: %v", tt.path, records)
 			continue
 		}
-		if rec["route"] != tt.route {
-			t.Errorf("%s: route = %v, want %q", tt.path, rec["route"], tt.route)
+		if _, ok := rec["path"]; ok {
+			t.Errorf("log for %s contains the raw path", tt.route)
 		}
 	}
 	if got := reg.Value("http_requests_total", "unmatched", "403"); got != 1 {
