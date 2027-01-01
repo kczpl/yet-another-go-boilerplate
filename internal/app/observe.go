@@ -48,7 +48,7 @@ func outcome(err error) string {
 	}
 }
 
-// The error boundary logs the cause. This record includes only the outcome.
+// The error boundary logs the type of the cause. This record includes only the outcome.
 func (mm *modelMetrics) record(ctx context.Context, logger *slog.Logger, kind, model string, took time.Duration, err error, usage llm.Usage, attrs ...slog.Attr) {
 	result := outcome(err)
 	mm.calls.Inc(kind, model, result)

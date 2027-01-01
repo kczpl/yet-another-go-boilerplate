@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/kczpl/yet-another-go-boilerplate/internal/platform/logging"
 )
 
 //go:embed error.html
@@ -17,7 +19,7 @@ var errorFS embed.FS
 var errorTmpl = MustPage(errorFS, "error.html")
 
 // HTTPError is an error with an HTTP status. Msg is safe to send to the
-// client. Err is the internal cause; it goes only to the log.
+// client. Err is the internal cause. Logs show only its type.
 type HTTPError struct {
 	Status int
 	Msg    string
@@ -70,10 +72,10 @@ func E(logger *slog.Logger, h HandlerE) http.Handler {
 			// The client closed the connection. This is normal for a
 			// stream, so it is not an error.
 			logger.InfoContext(r.Context(), "client left before the response ended",
-				"method", r.Method, "path", r.URL.Path, "error", err)
+				"method", r.Method, "error_type", logging.ErrorType(err))
 		default:
 			logger.ErrorContext(r.Context(), "error after response start",
-				"method", r.Method, "path", r.URL.Path, "status", rec.status, "error", err)
+				"method", r.Method, "status", rec.status, "error_type", logging.ErrorType(err))
 		}
 	})
 }
@@ -97,9 +99,8 @@ func RespondError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, e
 	if httpErr.Status >= 500 || httpErr.Err != nil {
 		logger.ErrorContext(r.Context(), "request error",
 			"method", r.Method,
-			"path", r.URL.Path,
 			"status", httpErr.Status,
-			"error", err,
+			"error_type", logging.ErrorType(err),
 		)
 	}
 
@@ -120,7 +121,7 @@ func RespondError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, e
 	if renderErr != nil {
 		// The error page itself did not render. Fall back to plain text,
 		// so the client still gets the right status.
-		logger.ErrorContext(r.Context(), "rendering error page", "error", renderErr)
+		logger.ErrorContext(r.Context(), "rendering error page", "error_type", logging.ErrorType(renderErr))
 		http.Error(w, msg, httpErr.Status)
 	}
 }

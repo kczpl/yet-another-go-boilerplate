@@ -19,6 +19,9 @@ adapted to server-rendered HTML + htmx and to error-returning handlers.
 - `newHandler` in `internal/app/app.go` builds the handler from the
   repositories, providers and settings. Each application connects its
   database in `app.New` in `internal/app/database.go`.
+- Keep public exceptions and their reasons in the application's
+  `protectedRoutes` test helper. The test exercises other literal route
+  registrations as anonymous browser and HTMX requests.
 - Each feature exposes `Routes(mux, logger, deps...)` in its `http.go` and
   registers its own endpoints there. Registration composes the guard and
   the error adapter. Keep each literal pattern and its guards on one line
@@ -145,7 +148,7 @@ Progressive enhancement — every flow must work without JavaScript:
   - Send a `ValidationError` as an `error` event with its message.
   - For an unexpected error, send a generic `error` event and return the
     error. `web.E` sees that the response started and only logs the
-    error: INFO when the client left, ERROR otherwise.
+    error type. Use INFO when the client left and ERROR otherwise.
 - The browser reads the stream with `fetch` and POST (`static/app.js`),
   not with `EventSource`. `EventSource` sends only GET, and the CSRF guard
   does not cover GET. A request that costs money or changes state stays a
@@ -165,8 +168,8 @@ Progressive enhancement — every flow must work without JavaScript:
   `http.Handler` and routes errors through `web.RespondError` — the only
   place that writes an error response.
 - Expected terminal states: return `web.BadRequest` / `web.NotFound`
-  (or a `*web.HTTPError` literal). Only `Msg` reaches the client; put the internal cause in `Err` — it goes only to the log.
-- Unexpected errors: `return err`. RespondError logs it once (with
+  (or a `*web.HTTPError` literal). Only `Msg` reaches the client; put the internal cause in `Err`. Logs include only its type.
+- Unexpected errors: `return err`. RespondError logs its type once (with
   `request_id`/`user_id` from the context) and answers an opaque 500.
   Never leak internals to clients; never log and return the same error.
 - Content negotiation is centralized in RespondError: JSON clients

@@ -169,8 +169,8 @@ func TestErrorAfterStreamStartOnlyLogs(t *testing.T) {
 			if want := "event: delta\ndata: partial\n\n"; rec.Body.String() != want {
 				t.Errorf("body = %q, want %q: an error after the start must not add an error page", rec.Body.String(), want)
 			}
-			if !strings.Contains(logs.String(), tt.wantLevel) || !strings.Contains(logs.String(), "private cause") {
-				t.Errorf("log = %s, want %s with the cause", logs.String(), tt.wantLevel)
+			if !strings.Contains(logs.String(), tt.wantLevel) || strings.Contains(logs.String(), "private cause") || !strings.Contains(logs.String(), `"error_type":`) {
+				t.Errorf("log = %s, want %s with only the cause type", logs.String(), tt.wantLevel)
 			}
 		})
 	}
