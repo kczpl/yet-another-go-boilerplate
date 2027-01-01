@@ -21,7 +21,7 @@ while IFS= read -r -d '' file; do
   esac
   core+=("$file")
 done < <(git ls-tree -rz --name-only "$main" -- internal AGENTS.md .agents/skills .agents/rules \
-  justfile .tool-versions tools.mod tools.sum maintenance .gitattributes docs/third-party/inter)
+  justfile .tool-versions .github/workflows tools.mod tools.sum maintenance .gitattributes docs/third-party/inter)
 (( ${#core[@]} > 0 ))
 
 if [[ $1 == working ]]; then
@@ -52,3 +52,4 @@ git diff --exit-code --name-status "$postgres" "$sqlite" -- internal branch.just
   ':(exclude,glob)internal/*/sqlite*.go' \
   ':(exclude)internal/app/schema_test.go' ':(exclude)internal/app/worker_test.go'
 echo "Shared integration tests and application code match."
+bash maintenance/exports.sh "$postgres" "$sqlite"

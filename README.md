@@ -45,6 +45,14 @@ or model keys. The scanner needs access to its advisory database.
 
 ## Maintaining the branches
 
+CI runs on pull requests and pushes to the three branches. The separate
+Template exports workflow runs weekly or on demand after the branches
+are in sync. It needs Git, Perl, Go, just and Docker with Compose. Each
+export gets a new module path and runs static checks, the build and race
+tests. The exported CI workflow has no dependency on the template.
+The default Dependabot file also schedules Go module updates on both
+application branches. Exported applications track their own default branch.
+
 1. Change shared code on `main`. Run `just ci` and commit the change.
 2. In each application checkout, run `git merge main`. Add any storage
    changes and integration tests there. Run `just ci` on each branch.
